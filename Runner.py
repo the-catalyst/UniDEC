@@ -59,10 +59,11 @@ class Runner:
         try:
             model.load_state_dict(checkpoint['state_dict']) # Going to give an error when we load stage 0 model for stage 1. Put strict = False. Why the try except?
         except RuntimeError:
-            model.state_dict()['ext_classif_embed.weight'][:-1] = checkpoint['state_dict']['ext_classif_embed.weight']
-            model.state_dict()['ext_classif_embed.weight'][-1].data.fill_(0)
+            # model.state_dict()['ext_classif_embed.weight'][:-1] = checkpoint['state_dict']['ext_classif_embed.weight']
+            # model.state_dict()['ext_classif_embed.weight'][-1].data.fill_(0)
+            pass
 
-        self.dense_optimizer.load_state_dict(checkpoint['dense_optimizer'])
+        # self.dense_optimizer.load_state_dict(checkpoint['dense_optimizer'])
         # if self.stage == 1:
         #     self.sparse_optimizer.load_state_dict(checkpoint['sparse_optimizer'])
         self.scaler.load_state_dict(checkpoint['scaler'])
@@ -98,14 +99,15 @@ class Runner:
             den += torch.cumsum(match, dim=0)
 
     def create_anns(self, model, epoch):
-        lbl_embs = model.get_cluster_embeddings(self.label_dl)
-        model.anns.build_index(lbl_embs)
+        lbl_norm_embs, lbl_clf_embs = model.get_cluster_embeddings(self.label_dl)
+        model.anns.build_index(lbl_norm_embs)
         self.latest_anns_ep = epoch
+        return lbl_clf_embs
 
     def create_hard_negatives(self, model, epoch):
         if self.latest_anns_ep != epoch:
             self.create_anns(model, epoch)
-        doc_embs = model.get_cluster_embeddings(self.doc_dl)
+        doc_embs, _ = model.get_cluster_embeddings(self.doc_dl)
         num_negs = 30
         all_preds = model.anns.search(doc_embs.float(), k = num_negs) # NOTE: removed positives in dataset
         all_preds = all_preds[0].cpu().numpy()
@@ -127,12 +129,12 @@ class Runner:
                 del embs
                 gc.collect()
 
-            print('Updating clustered train order...')
+            print('Updating clustered train order...\n')
             cmat = self.cluster_mat[np.random.permutation(self.cluster_mat.shape[0])]
             self.train_bs[:] = np.array([b.nnz for b in cmat])
             self.train_order[:] = cmat.indices
         else:
-            print('Shuffling train order...')
+            print('Shuffling train order...\n')
             self.train_order[:] = np.random.permutation(len(self.train_dl.dataset))
 
     def send_to_cuda(self, batch):
@@ -148,7 +150,6 @@ class Runner:
     def fit_one_epoch(self, model, epoch, negs='top-k'):
         train_loss_classif, train_loss_cnstst = 0.0, 0.0
         self.extreme_count = torch.zeros(self.top_k, dtype=torch.int32).to(self.DEVICE)
-        self.group_count = torch.zeros(self.top_k, dtype=torch.int32).to(self.DEVICE)
 
         model.train()
         lf, df = 0., 0.
@@ -157,59 +158,48 @@ class Runner:
         for step, batch in enumerate(pbar):
             batch = self.send_to_cuda(batch)
             self.dense_optimizer.zero_grad()
-            if self.stage == 1:
-                self.sparse_optimizer.zero_grad()
-                
+            
             with torch.cuda.amp.autocast():
-                loss_classif, loss_cntst, probs, group_probs, candidates, stats = model(**batch, epoch = epoch, negs = negs)
+                loss_classif, loss_cntst, candidates, probs, stats = model(**batch, epoch = epoch)
+                
                 if self.cnt_scale != -1:
-                    loss_cntst *= self.cnt_scale
-                    loss_classif *= (1 - self.cnt_scale)
+                    loss_cntst = loss_cntst * self.cnt_scale
+                    loss_classif = loss_classif * (1 - self.cnt_scale)
 
             lf += stats[0]
             df += stats[1]
 
-            if self.stage == 0:
-                self.scaler.scale(loss_cntst).backward()
-            else:
-                self.scaler.scale(loss_cntst).backward(retain_graph = True)
-                self.scaler.scale(loss_classif).backward()
+            # if self.stage == 0:
+            #     self.scaler.scale(loss_cntst).backward()
+            # else:
+            self.scaler.scale(loss_cntst).backward(retain_graph = True)
+            self.scaler.scale(loss_classif).backward()
             
             if (step + 1) % self.update_count == 0:
                 self.scaler.step(self.dense_optimizer)
-                self.dense_cycle_scheduler.step()
-                if self.stage == 1:
-                    self.scaler.step(self.sparse_optimizer)
-                    self.dense_cycle_scheduler.step()
+                self.dense_scheduler.step()
                 self.scaler.update()
             
             train_loss_classif += loss_classif.item()
             train_loss_cnstst += loss_cntst.item()
             
-            if self.stage == 1:
+            if probs is not None:
                 preds = torch.topk(probs, self.top_k)[1]
-                if negs == 'pool':
-                    preds = candidates[preds]
-                else:
-                    preds = candidates[np.arange(preds.shape[0]).reshape(-1, 1), preds]
-                group_preds = torch.topk(group_probs, self.top_k)[1]
-                self.predict_cluster(group_preds, batch['clf']['meta_lbls'])
+                preds = candidates[preds]
                 self.predict(preds, batch['clf']['lbls'])
             
-            pbar.set_postfix({'Cont Loss': loss_cntst.item(), 'Temp': model.temp.item()})
+            pbar.set_postfix({'ContL': loss_cntst.item(), 'GanL': loss_classif.item()})
             
         train_loss_classif /= len(self.train_dl)
         train_loss_cnstst /= len(self.train_dl)
 
-        print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.dense_cycle_scheduler.get_last_lr()]},  Classif Loss: {train_loss_classif}, Contr Loss:  {train_loss_cnstst:.4f}")
-        print(f'Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}\n')
-        logging.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnstst:.4f}, Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}\n")
+        print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.dense_scheduler.get_last_lr()]},  Classif Loss: {train_loss_classif:.5f}, Contr Loss:  {train_loss_cnstst:.4f}")
+        print(f'Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}')
+        logging.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnstst:.4f}, Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}")
 
-        if self.stage == 1:
-            prec = self.extreme_count.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
-            group_prec = self.group_count.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1)) 
-            print(f'Extreme Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}')
-            print(f'Group   Training Scores: P@1: {group_prec[0]:.2f}, P@3: {group_prec[2]:.2f}, P@5: {group_prec[4]:.2f}')
+        prec = self.extreme_count.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
+        print(f'Extreme Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n')
+        logging.info(f'Extreme Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n')
 
     def train(self, model, params, shortlist=False):
         self.best_train_Loss = float('Inf')
@@ -220,12 +210,6 @@ class Runner:
         lr = params.lr
 
         self.dense_optimizer = AdamW(model.dense_grouped_params, lr=lr)
-        if self.stage == 1:
-            if params.sparse:
-                self.sparse_optimizer = optim.SparseAdam(model.sparse_grouped_params , lr=lr)
-            else:
-                self.sparse_optimizer = AdamW(model.sparse_grouped_params , lr=lr)
-
         self.scaler = GradScaler()
 
         init = 0
@@ -238,37 +222,33 @@ class Runner:
             logging.info(f'loading model from {params.load_model}')
             model, init = self.load_model(model, params.load_model)
             last_batch = init*steps_per_epoch
+            # last_batch = -1
 
-            # self.create_anns(model, init)
+            label_cache = self.create_anns(model, init)
             
-            # if params.test:
-            #     self.test(model, params, init, 'anns')
+            if params.test:
+                self.test(model, params, init, 'anns')
+                torch.cuda.empty_cache()
+                self.test(model, params, init, 'clf', label_cache)
 
-            # if params.ance:
-            #     doc_embs = self.create_hard_negatives(model, init)
+            if params.ance:
+                doc_embs = self.create_hard_negatives(model, init)
             
-            # if self.qc_batch:
-            #     self.update_clustered_batches(model, init, params.model_dir, params.cl_start, params.eval_step, doc_embs)
+            if self.qc_batch:
+                self.update_clustered_batches(model, init, params.model_dir, params.cl_start, params.eval_step, doc_embs)
 
         elif params.test:
+            label_cache = self.create_anns(model, init)
             self.test(model, params, init, 'anns')
-            if self.stage == 1:
-                self.test(model, params, init, 'meta')
+            self.test(model, params, init, 'clf', label_cache)
             return
 
         torch.cuda.empty_cache()
 
-        self.dense_cycle_scheduler = get_cosine_schedule_with_warmup(
-                                        self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
-                                        num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+        self.dense_scheduler = get_cosine_schedule_with_warmup(
+                                self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
+                                num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
 
-        # TODO: Change wamrup values
-        # if self.stage == 1:
-        #     self.sparse_cycle_scheduler = ThreePhaseOneCycleLR(
-        #         optimizer=self.sparse_optimizer, max_lr=[lr*20], epochs=params.num_epochs,
-        #         steps_per_epoch=steps_per_epoch, pct_epoch=[5, 50],
-        #         div_factor=10, final_div_factor=100, last_epoch=last_batch, three_phase=True)
-        
         doc_embs = None
 
         for epoch in range(init + 1, params.num_epochs + 1):
@@ -277,22 +257,18 @@ class Runner:
 
             self.save_model(model, epoch, params.model_dir + f'/model_latest.pth')
 
-            if epoch == 5 or epoch == 70:
-                self.save_model(model, epoch, params.model_dir + f'/model_ep{epoch}.pth')
+            # if epoch == 5 or epoch == 70:
+            #     self.save_model(model, epoch, params.model_dir + f'/model_ep{epoch}.pth')
 
             if (epoch - 5) % params.eval_step == 0:
-                # if inference == 'anns':
                 print('Evaluating with anns')
                 logging.info('Evaluating with anns')
                 
-                self.create_anns(model, epoch)
+                label_cache = self.create_anns(model, epoch)
                 
                 self.test(model, params, epoch, 'anns')
-
                 torch.cuda.empty_cache()
-
-                if self.stage == 1:
-                    self.test(model, params, epoch, 'meta')
+                self.test(model, params, epoch, 'clf', label_cache)
 
                 if params.ance:
                     doc_embs = self.create_hard_negatives(model, epoch)
@@ -301,7 +277,7 @@ class Runner:
                 self.update_clustered_batches(model, epoch, params.model_dir, params.cl_start, params.eval_step, doc_embs)
 
 
-    def test(self, model, params, epoch=0, inference = 'meta'):
+    def test(self, model, params, epoch=0, inference = 'clf', label_cache = None):
         model.eval()
         with torch.no_grad():
             testLoss = 0.0
@@ -314,7 +290,7 @@ class Runner:
                 clf = batch.pop('clf')
                 batch = self.send_to_cuda(batch)
                 with torch.cuda.amp.autocast():
-                    candidates, probs, comb_probs = model(**batch, inference = inference, k=200)
+                    candidates, probs = model(**batch, inference = inference, lbl_emb_cache = label_cache, k=100)
 
                 if hasattr(self, 'filter_test'): # Filtering LF test labels
                     logits = torch.zeros((candidates.shape[0], params.num_labels+1)).to(self.DEVICE)
@@ -346,30 +322,5 @@ class Runner:
             self.best_test_acc = prec[0]+prec[2]+prec[4]+psp[0]+psp[2]+psp[4]
             self.save_model(model, epoch, params.model_dir + "/model_best_test.pth")
         
-    # def create_anns(self, model, epoch):
-    #     lbl_embs = model.get_cluster_embeddings(self.label_dl)
-    #     model.anns.build_index(lbl_embs)
-    #     if self.ance and epoch % 5 == 0:
-    #         doc_embs = model.get_cluster_embeddings(self.doc_dl)
-    #         num_negs = 20
-    #         all_preds = model.anns.search(doc_embs.float(), k = num_negs) # NOTE: removed positives in dataset
-    #         all_preds = all_preds[0].cpu().numpy()
-    #         # self.train_dl.shuffle = False
-    #         # pbar = tqdm(self.train_dl, desc=f"Populating Negatives")
-    #         # num_negs = 20
-    #         # all_preds = np.zeros((len(self.train_dl.dataset), num_negs))
-    #         # with torch.no_grad():
-    #         #     for i, batch in enumerate(pbar):
-    #         #         clf = batch.pop('clf')
-    #         #         lbls = rnn.pad_sequence(clf['lbls'], batch_first = True, padding_value = -1).numpy()
-    #         #         batch = self.send_to_cuda(batch)
-    #         #         with torch.cuda.amp.autocast(): 
-    #         #             candidates, probs, comb_probs = model(**batch, inference = 'anns', k = num_negs)
-    #         #             candidates = candidates.cpu().numpy()
-    #         #         # Ref: https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
-    #         #         pos_lbls = (candidates[:,:,None] == lbls[:,None,:]).any(-1)
-    #         #         candidates[pos_lbls] = -1
-    #         #         all_preds[i * candidates.shape[0] : (i + 1) * candidates.shape[0]] = candidates
-    #         #     self.train_dl.shuffle = True
-    #         np.save(self.model_dir + '/hard_negatives.npy', all_preds)
-    #         self.train_dl.dataset.reload_negatives()
+# Ref: https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
+    

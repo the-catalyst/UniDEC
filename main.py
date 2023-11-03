@@ -15,8 +15,8 @@ import scipy.sparse as sp
 from data_utils import *
 from ShortXMLData import *
 import Runner
-# from BertEncoder_original import BERTEncoderOrg
-# from SanityBERT import SanityBERT
+from SupConXML import SupConXML
+from GandalfXML import GandalfXML
 from MoreSanityBERT import MoreSanityBERT
 import transformers
 from dense_clustering import cluster_dense_embs
@@ -68,8 +68,8 @@ def main(params):
             print("Loading existing training order")
             train_order = np.memmap(train_order_fname, dtype=np.int32, mode='r+', shape=(len(train_dataset),))
             train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='r+')
-            cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
-            # cluster_mat = None
+            # cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
+            cluster_mat = None
         else:
             # Only create a new one if you are not loading a model
             print("Creating new training order")

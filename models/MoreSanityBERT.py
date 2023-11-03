@@ -45,7 +45,10 @@ class MoreSanityBERT(nn.Module):
 
         #https://www.sbert.net/examples/applications/computing-embeddings/README.html
         # MODEL STUFF
-        # self.bert = AutoModel.from_pretrained("sentence-transformers/msmarco-distilbert-base-v4")
+        # self.bert = AutoModel.from_pretrained("bert-base-uncased")
+        # self.bert = AutoModel.from_pretrained("Luyu/condenser")
+        # self.bert = AutoModel.from_pretrained("Luyu/co-condenser-wiki")
+        # self.bert = AutoModel.from_pretrained("Luyu/co-condenser-marco")
         self.bert = SentenceTransformer("msmarco-distilbert-base-v4")
         self.reattach_clf = params.reattach_clf
 
@@ -62,10 +65,10 @@ class MoreSanityBERT(nn.Module):
 
         if self.stage == 1:
             self.dense_grouped_params += [
-                {'params': [*self.meta_clf[1].parameters()], 'weight_decay': wd/10, 'lr': lr*20},
+                {'params': [*self.hidden[1].parameters()] + [*self.meta_clf[1].parameters()], 'weight_decay': wd/10, 'lr': lr*10},
             ]
             self.sparse_grouped_params = [
-                {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*20}
+                {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*10}
             ]
         
     def _init_label_clusters(self):
@@ -83,8 +86,10 @@ class MoreSanityBERT(nn.Module):
         # nn.init.zeros_(self.cnst_head[1].bias)
 
         if self.stage == 1:
+            nn.init.zeros_(self.hidden[1].bias)
+            nn.init.xavier_uniform_(self.hidden[1].weight)
+            nn.init.zeros_(self.meta_clf[1].bias)
             nn.init.xavier_uniform_(self.meta_clf[1].weight)
-            nn.init.zeros_(self.cnst_head[2].bias)
             nn.init.xavier_uniform_(self.ext_classif_embed.weight[:-1])
             self.ext_classif_embed.weight[-1].data.fill_(0)
     
@@ -105,10 +110,9 @@ class MoreSanityBERT(nn.Module):
         self.doc_drop = nn.Dropout(0.3)
 
         if self.stage == 1: # TODO: Change this to 1
-            self.meta_clf = nn.Sequential(
-                            nn.Dropout(0.3),
-                            nn.Linear(self.hidden_dims, num_meta_labels)
-                        )
+
+            self.hidden = nn.Sequential(nn.Dropout(0.3), nn.Linear(self.embed_dim, self.hidden_dims))
+            self.meta_clf = nn.Sequential(nn.Dropout(0.3), nn.Linear(self.hidden_dims, num_meta_labels))
             
             self.ext_drop = nn.Dropout(0.3)
             self.ext_classif_embed = nn.Embedding(self.num_labels+1, self.hidden_dims, padding_idx=-1, sparse=params.sparse)
@@ -127,28 +131,25 @@ class MoreSanityBERT(nn.Module):
         candidates = self.label_clusters[indices] 
         candidates_scores = torch.ones_like(candidates) * scores[...,None] 
         return candidates.flatten(1), candidates_scores.flatten(1)
-    
-    # def get_embeddings(self, x):
-        # output = self.bert(**x)
-        # token_emb = output['last_hidden_state']
-        # div = torch.sum(x['attention_mask'], dim=-1)
-        # mean_emb = torch.sum(token_emb*x['attention_mask'].unsqueeze(-1), dim=1) / div.unsqueeze(1)
 
-        # input_emb = self.hidden(mean_emb)
-        # cls_emb = token_emb[:, 0]
-        # hidden_emb = self.hidden(cls_emb)
-        # cnst_emb = self.cnst_head(input_emb)
-        # return cnst_emb, hidden_emb.detach()
 
     def get_embeddings(self, x, doc_drop=False):
         mean_emb = self.bert({'input_ids': x['input_ids'], 'attention_mask': x['attention_mask']})['sentence_embedding']
+        
+        #MEAN POOLING
+        # token_emb = self.bert(x['input_ids'], x['attention_mask'])['last_hidden_state']
+        # div = torch.sum(x['attention_mask'], dim=-1)
+        # mean_emb = torch.sum(token_emb*x['attention_mask'].unsqueeze(-1), dim=1) / div.unsqueeze(1)
+        
+        # mean_emb = token_emb[:, 0, :] #CLS
     
         if doc_drop:
             cnst_emb = F.normalize(self.doc_drop(mean_emb))
+            hid_emb = mean_emb.detach().clone()
+            return cnst_emb, hid_emb
         else:
             cnst_emb = F.normalize(mean_emb)
-
-        return cnst_emb, None
+            return cnst_emb, None
 
     #-----------------------------------------
         # cnst_emb = self.cnst_head(mean_emb)
@@ -188,29 +189,28 @@ class MoreSanityBERT(nn.Module):
     def forward(self, docs, lbls = None, clf = None, target = None, epoch = None, negs = 'top-k', inference = 'meta', k = 1000):
         self.is_training = clf is not None
 
-        doc_embs, doc_clf_embs = self.get_embeddings(docs, True)
+        doc_embs, doc_hid_embs = self.get_embeddings(docs, True)
         
         if self.is_training and self.cnt_scale != 0:
             lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
             pos_labs = target.sum(0).nonzero().squeeze()
                         
-            lbl_embs, lbl_clf_embs = self.get_embeddings(lbls)
+            lbl_embs, lbl_hid_embs = self.get_embeddings(lbls)
 
-            cos_sim = (doc_embs @ lbl_embs.T).float()
-            # cos_sim_lab, target_lab = cos_sim.T[pos_labs], target.T[pos_labs]
+            cos_sim = (doc_embs @ lbl_embs.T)*self.temp
             
             #-----------DENOISING-----------#
-            neg_sim = (1-target)*cos_sim
-            mask = torch.where(neg_sim >= 0.8, -1e12, 0)
+            # neg_sim = (1-target)*cos_sim
+            # mask = torch.where(neg_sim >= 0.8, -1e12, 0)
 
-            # pos_sim = torch.topk(target_lab*cos_sim_lab, k=1)[0]            
-            # neg_sim = torch.where(neg_sim >= pos_sim, neg_sim, 0.)
+            # # pos_sim = torch.topk(target_lab*cos_sim_lab, k=1)[0]            
+            # # neg_sim = torch.where(neg_sim >= pos_sim, neg_sim, 0.)
             
-            # ranked_neg = torch.topk(neg_sim, 4)[0][:, -1].unsqueeze(1)
-            # mask = torch.where((neg_sim - ranked_neg) > 0, -1e12, 0)
+            # # ranked_neg = torch.topk(neg_sim, 4)[0][:, -1].unsqueeze(1)
+            # # mask = torch.where((neg_sim - ranked_neg) > 0, -1e12, 0)
             
-            cos_sim = (cos_sim + mask)*self.temp
-            # cos_sim[:, pos_labs] = cos_sim[:, pos_labs] + mask.T
+            # cos_sim = (cos_sim + mask)*self.temp
+            # # cos_sim[:, pos_labs] = cos_sim[:, pos_labs] + mask.T
             #-----------DENOISING-----------#
             
             # cos_sim = cos_sim * self.temp
@@ -223,6 +223,11 @@ class MoreSanityBERT(nn.Module):
             loss_cnst = torch.tensor([0.]).cuda()
 
         if self.stage == 1:
+            # if epoch <= self.reattach_clf:
+            #     doc_hid_emb = doc_hid_emb.detach()
+            
+            doc_clf_emb = self.hidden(doc_hid_embs)
+
             if self.is_training or (not self.is_training and inference == 'meta'): # Ya toh train kar rahe ho, ya inference mein meta use horaha hain
                 meta_logits = self.meta_clf(doc_clf_emb)
                 candidates, group_candidates_scores = self.get_candidates(meta_logits, meta_gd = clf['meta_lbls'] if self.is_training else None)
@@ -277,7 +282,7 @@ class MoreSanityBERT(nn.Module):
                 loss_ext = self.loss_fn(classif_logits, labels)
                 loss_meta = self.meta_scale*self.loss_fn(meta_logits, clf['meta_lbls'])
                 loss_classif = loss_ext + loss_meta
-                meta_logits = meta_logits.sigmoid() # Is this inplace??
+                meta_logits = meta_logits.sigmoid()
         else:
             if self.is_training:
                 candidates, candidates_scores = None, None
@@ -285,7 +290,8 @@ class MoreSanityBERT(nn.Module):
                 candidates, candidates_scores = self.anns.search(doc_embs.float(), k)
             loss_classif = torch.tensor([0.]).cuda()
             meta_logits, group_candidates_scores = None, 0
+        
         if self.is_training:
             return loss_classif, loss_cnst, candidates_scores, meta_logits, candidates, (lf, df)
         else:
-            return candidates, candidates_scores, candidates_scores * group_candidates_scores
+            return candidates, candidates_scores

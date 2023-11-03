@@ -116,6 +116,7 @@ class XMLData(Dataset):
         if 'Titles' in params.dataset:
             self.TreeX = du.read_sparse_file(os.path.join(params.data_path, f'trn_X_Xf.txt'), dtype=np.float32)
         
+        # if mode == 'train':
         if 'eclare' in params.cluster_name:
             self.tree = EclareTree(b_factors=params.b_factors, method=params.cluster_method, 
                                 leaf_size=params.num_labels, force_shallow=True)
@@ -168,12 +169,12 @@ class XMLData(Dataset):
             diag = np.ones(n_lbs, dtype=np.int)
 
             if params.verbose_lbs > 0:
-                verbose_labels = np.where(
-                    np.ravel(trn_y.sum(axis=0) > params.verbose_lbs))[0]
+                verbose_labels = np.where(np.ravel(trn_y.sum(axis=0) > params.verbose_lbs))[0]
                 print("Verbose_labels:", verbose_labels.size)
                 diag[verbose_labels] = 0
             else:
                 verbose_labels = np.asarray([])
+            
             diag = sp.diags(diag, shape=(n_lbs, n_lbs))
             print("Avg: labels", trn_y.nnz/trn_y.shape[0])
             trn_y = trn_y.dot(diag).tocsr()
@@ -419,6 +420,7 @@ class ANCEDataset(XMLData):
 
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
         collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
+        collated['batch_labels'] = torch.from_numpy(batch_labels)
 
         return collated
 
@@ -450,7 +452,7 @@ class QCDataset(ANCEDataset):
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
                 'clf':  {'lbls': torch.from_numpy(labels).long(), 'meta_lbls': cluster_binarized},
-                'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
+                'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels},
               }
         return out
 
@@ -641,19 +643,3 @@ class QCDataset(ANCEDataset):
 #                 return torch.from_numpy(self.TreeX[idx].indices), torch.from_numpy(self.TreeX[idx].data), label_binarized
 #             else:
 #                 return self.X[idx], torch.from_numpy(self.TreeX[idx].data), label_binarized
-
-# # class WordRepDataset(ShortXMLData):
-# #     def __init__(self, X, y, params, use_clusters, mode='train'):
-# #         super().__init__(X, y, params, use_clusters, mode)
-# #         with open('aug_tok.pkl', 'rb') as f:
-# #             self.aug_data = pkl.load(f)
-# #         self.aug_prob = params.perturb_prob
-
-# #     def __getitem__(self, idx):
-# #         batch = super().__getitem__(idx)
-# #         if self.aug_data[idx] != '-':        
-# # 	    prob = torch.rand([])
-# #             if prob <= self.aug_prob:
-# #                 ch = random.choice(range(len(self.aug_data[idx])))
-# #                 batch[0] = torch.LongTensor(self.aug_data[idx][ch])
-# #         return **batch
