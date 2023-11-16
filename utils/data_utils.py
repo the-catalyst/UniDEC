@@ -82,12 +82,12 @@ def load_data(args):
     Y_trn = du.read_sparse_file(os.path.join(args.data_path, 'trn_X_Y.txt'))
     Y_tst = du.read_sparse_file(os.path.join(args.data_path, 'tst_X_Y.txt'))
     X_trn, X_tst, X_lbl = {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}
-    X_trn['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_train_ids.npy')))
-    X_tst['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_test_ids.npy')))
-    X_lbl['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_lbl_ids.npy')))
-    X_trn['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_train_att.npy')))
-    X_tst['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_test_att.npy')))
-    X_lbl['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'x_lbl_att.npy')))
+    X_trn['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_input_ids.npy')))# 'x_train_ids.npy')))
+    X_tst['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_input_ids.npy')))# 'x_test_ids.npy')))
+    X_lbl['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'lbl_input_ids.npy')))# 'x_lbl_ids.npy')))
+    X_trn['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_attention_mask.npy')))# 'x_train_att.npy')))
+    X_tst['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_attention_mask.npy')))# 'x_test_att.npy')))
+    X_lbl['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'lbl_attention_mask.npy')))# 'x_lbl_att.npy')))
     # with open(os.path.join(args.data_path, args.embed_type, 'x_train.pkl'), 'rb') as f:
     #    X_trn = pkl.load(f)
 

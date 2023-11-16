@@ -68,8 +68,10 @@ def main(params):
             print("Loading existing training order")
             train_order = np.memmap(train_order_fname, dtype=np.int32, mode='r+', shape=(len(train_dataset),))
             train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='r+')
-            # cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
-            cluster_mat = None
+            try:
+                cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
+            except:
+                cluster_mat = None
         else:
             # Only create a new one if you are not loading a model
             print("Creating new training order")
@@ -145,7 +147,7 @@ if __name__ == '__main__':
     # parser.add_argument('--num_filters', help='number of filters (i.e. kernels) in CNN model', type=int, default=32)
     
     parser.add_argument('--embedding-dim', type=int, default=300)
-    parser.add_argument('--cnt-scale', type=float, default=0.1)
+    parser.add_argument('--cnt-scale', type=float, default=-1)
     parser.add_argument('--create-data', action='store_true', help='Create Data or load data')
     parser.add_argument('--seed', type=int, default=29)
     parser.add_argument('--sparse', action='store_true', help='Make embedding layers sparse')
@@ -175,6 +177,7 @@ if __name__ == '__main__':
     parser.add_argument('--reattach-clf', type=int, default = 25)
     parser.add_argument('--stage', type=int, choices = [0, 1], help = '0 - only contrastive, 1 - both', default = 1)
     parser.add_argument('--ance', action = 'store_true')
+    parser.add_argument('--add-random-negs', action = 'store_true')
     params = parser.parse_args()
     main(params)
 
