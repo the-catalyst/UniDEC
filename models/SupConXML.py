@@ -23,7 +23,8 @@ class SupConXML(nn.Module):
         self.test_topK = params.test_topK
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
         self.cnt_scale = params.cnt_scale
-        self.add_random_negs = params.add_random_negs
+        self.ance_ext_negs = params.ance_ext_negs
+        self.random_ext_negs = params.random_ext_negs
         self.label_set = np.arange(self.num_labels)
 
         self.meta_epoch = params.meta_epoch
@@ -49,12 +50,12 @@ class SupConXML(nn.Module):
         no_decay = ['LayerNorm.weight']
         wd = 0.
         
+        clf_lambda = (1-params.cnt_scale)
         self.dense_grouped_params = [
             {'params': [p for n, p in [*self.bert.named_parameters()] if not any(nd in n for nd in no_decay)], 'weight_decay': wd, 'lr': lr},
             {'params': [p for n, p in [*self.bert.named_parameters()] if any(nd in n for nd in no_decay)], 'weight_decay': 0.0, 'lr': lr},
             {'params': [*self.cnst_head[0].parameters()], 'weight_decay': wd/10, 'lr': lr*10},
-            # {'params': [*self.clf_head[1].parameters()] + [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*(100)/3},
-            {'params': [*self.clf_head[1].parameters()] + [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*50},
+            {'params': [*self.clf_head[1].parameters()] + [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*(10)/clf_lambda},
         ]
     
     def init_weights(self):
@@ -115,14 +116,21 @@ class SupConXML(nn.Module):
         doc_embs, doc_clf_embs = self.get_embeddings(docs, is_doc = True)
         
         if self.is_training:
-            lbl_embs = self.get_embeddings(lbls)
             lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
-            pos_labs = target.sum(0).nonzero().squeeze()
+            pos_lab_idx = target.sum(0).nonzero().squeeze()
             candidates = batch_labels
             
-            cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-            loss_doc = self.compute_supcon_loss(cos_sim, target)
-            loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_labs], target.T[pos_labs])
+            if self.ance_ext_negs and epoch > 5:
+                pos_lbls = {"input_ids": lbls['input_ids'][pos_lab_idx], "attention_mask": lbls['attention_mask'][pos_lab_idx]}
+                lbl_embs = self.get_embeddings(pos_lbls)
+                cos_sim = (doc_embs @ lbl_embs.T)*self.temp
+                loss_doc = self.compute_supcon_loss(cos_sim, target[:, pos_lab_idx])
+                loss_lbl = self.compute_supcon_loss(cos_sim.T, target.T[pos_lab_idx])
+            else:
+                lbl_embs = self.get_embeddings(lbls)
+                cos_sim = (doc_embs @ lbl_embs.T)*self.temp
+                loss_doc = self.compute_supcon_loss(cos_sim, target)
+                loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
             loss_cnst = (loss_doc + loss_lbl)/2
             
             # if epoch > 40:
@@ -130,13 +138,14 @@ class SupConXML(nn.Module):
             # else:
             #     doc_clf_embs = self.ext_drop(doc_clf_embs.detach())
 
-            if self.add_random_negs:
+            if self.random_ext_negs:
+                breakpoint()
                 non_batch_labels = np.setdiff1d(self.label_set, batch_labels.cpu().numpy())
-                random_candidates = np.random.choice(non_batch_labels, 2000)
+                random_candidates = np.random.choice(non_batch_labels, 6000)
                 random_candidates = torch.from_numpy(random_candidates).to(candidates.device)
                 candidates = torch.cat((candidates, random_candidates))
 
-                zero_target = torch.zeros(doc_clf_embs.shape[0], 2000).to(candidates.device)
+                zero_target = torch.zeros(doc_clf_embs.shape[0], 6000).to(candidates.device)
                 target = torch.cat((target, zero_target), dim=1)
 
             # embed_weights = (self.ext_classif_embed(candidates) + lbl_clf_embs)/2

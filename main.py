@@ -177,7 +177,8 @@ if __name__ == '__main__':
     parser.add_argument('--reattach-clf', type=int, default = 25)
     parser.add_argument('--stage', type=int, choices = [0, 1], help = '0 - only contrastive, 1 - both', default = 1)
     parser.add_argument('--ance', action = 'store_true')
-    parser.add_argument('--add-random-negs', action = 'store_true')
+    parser.add_argument('--random-ext-negs', action = 'store_true')
+    parser.add_argument('--ance-ext-negs', action = 'store_true')
     params = parser.parse_args()
     main(params)
 

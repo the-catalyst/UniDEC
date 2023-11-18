@@ -37,6 +37,7 @@ class Runner:
         self.cnt_scale = params.cnt_scale
         self.ance = params.ance
         self.latest_anns_ep = 0
+        self.ance_ext_negs = params.ance_ext_negs
 
         self.logger = logging.basicConfig(level=logging.INFO, filename=f"./out/{params.model_name}.log", filemode="w")
 
@@ -98,7 +99,7 @@ class Runner:
         if self.latest_anns_ep != epoch:
             self.create_anns(model, epoch)
         doc_embs = model.get_cluster_embeddings(self.doc_dl)
-        num_negs = 30
+        num_negs = 50 if self.ance_ext_negs else 30
         all_preds = model.anns.search(doc_embs.float(), k = num_negs) # NOTE: removed positives in dataset
         all_preds = all_preds[0].cpu().numpy()
         np.save(self.model_dir + '/hard_negatives.npy', all_preds)
@@ -242,13 +243,14 @@ class Runner:
 
         torch.cuda.empty_cache()
 
-        self.dense_scheduler = get_cosine_schedule_with_warmup(
-                                self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
-                                num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
-
-        # self.dense_scheduler = get_linear_schedule_with_warmup(
-        #                         self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
-        #                         num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+        if params.num_epochs <= 150:
+            self.dense_scheduler = get_cosine_schedule_with_warmup(
+                                    self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
+                                    num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+        else:
+            self.dense_scheduler = get_linear_schedule_with_warmup(
+                                    self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
+                                    num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
 
         doc_embs = None
 
@@ -319,7 +321,7 @@ class Runner:
 
         if(prec[0]+prec[2]+prec[4]+psp[0]+psp[2]+psp[4] > self.best_test_acc and not params.test):
             self.best_test_acc = prec[0]+prec[2]+prec[4]+psp[0]+psp[2]+psp[4]
-            self.save_model(model, epoch, params.model_dir + "/model_best_test.pth")
+            # self.save_model(model, epoch, params.model_dir + "/model_best_test.pth")
         
 # Ref: https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
     

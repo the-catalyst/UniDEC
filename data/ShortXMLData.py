@@ -442,7 +442,7 @@ class QCDataset(ANCEDataset):
             
             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
-
+        
         cluster_ids = np.unique(self.label_to_cluster_ids[labels])
         if cluster_ids[0] == -1:
             cluster_ids = cluster_ids[1:]
