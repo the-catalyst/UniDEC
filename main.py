@@ -179,6 +179,7 @@ if __name__ == '__main__':
     parser.add_argument('--ance', action = 'store_true')
     parser.add_argument('--random-ext-negs', action = 'store_true')
     parser.add_argument('--ance-ext-negs', action = 'store_true')
+    parser.add_argument('--add-all-y', action = 'store_true')
     params = parser.parse_args()
     main(params)
 

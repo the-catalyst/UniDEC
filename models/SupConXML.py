@@ -26,6 +26,7 @@ class SupConXML(nn.Module):
         self.ance_ext_negs = params.ance_ext_negs
         self.random_ext_negs = params.random_ext_negs
         self.label_set = np.arange(self.num_labels)
+        self.add_all_y = params.add_all_y
 
         self.meta_epoch = params.meta_epoch
         self.hidden_dims = params.hidden_dims
@@ -133,25 +134,25 @@ class SupConXML(nn.Module):
                 loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
             loss_cnst = (loss_doc + loss_lbl)/2
             
-            # if self.add_all_y:
-            #     all_y = list(set(torch.cat(clf['lbls']).numpy()))
-            #     new_cands = np.setdiff1d(all_y, candidates.cpu().numpy())
-            #     new_target = np.zeros(cos_sim.shape[0], len(new_cands))
-            #     for i in range(cos_sim.shape[0]):
-            #         if self.is_training:
-            #             ext = clf['lbls'][i].numpy()
-            #             new_target[i] = np.isin(ext, new_cands).float()
-            #     target = torch.cat((target, torch.from_numpy(new_target).to(target.device)), dim=1)
-            #     candidates = torch.cat((candidates, new_cands))
+            if self.add_all_y:
+                all_y = list(set(torch.cat(clf['lbls']).numpy()))
+                new_cands = np.setdiff1d(all_y, candidates.cpu().numpy())
+                new_target = np.zeros((cos_sim.shape[0], len(new_cands)))
+                for i in range(cos_sim.shape[0]):
+                    ext = clf['lbls'][i].numpy()
+                    new_target[i] = np.isin(new_cands, ext).astype(np.float32)
+                target = torch.cat((target, torch.from_numpy(new_target).to(target.device)), dim=1)
+                new_cands = torch.from_numpy(new_cands).to(candidates.device)
+                candidates = torch.cat((candidates, new_cands))
 
             if self.random_ext_negs:
                 all_y = list(set(torch.cat(clf['lbls']).numpy()))
                 non_batch_labels = np.setdiff1d(self.label_set, all_y)
-                random_candidates = np.random.choice(non_batch_labels, 6000, replace=False)
+                random_candidates = np.random.choice(non_batch_labels, 2000, replace=False)
                 random_candidates = torch.from_numpy(random_candidates).to(candidates.device)
                 candidates = torch.cat((candidates, random_candidates))
 
-                zero_target = torch.zeros(doc_clf_embs.shape[0], 6000).to(candidates.device)
+                zero_target = torch.zeros(doc_clf_embs.shape[0], 2000).to(candidates.device)
                 target = torch.cat((target, zero_target), dim=1)
 
             # embed_weights = (self.ext_classif_embed(candidates) + lbl_clf_embs)/2

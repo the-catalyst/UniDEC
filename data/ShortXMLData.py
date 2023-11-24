@@ -392,16 +392,19 @@ class ANCEDataset(XMLData):
 
         lbl_ii = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
         lbl_am = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
+
+        batch_cands = np.array([x['target']['pos_lbls'] + x['target']['neg_lbls'] for x in batch]).flatten()
+        _, unq_cands = np.unique(batch_cands, return_index = True)
+        batch_cands = batch_cands[unq_cands]
         
-        batch_labels = np.array([x['target']['sel_lbl'] for x in batch]).flatten()
+        batch_labels = np.array([x['target']['batch_lbls'] for x in batch]).flatten()
         _, unq_labels = np.unique(batch_labels, return_index = True)
         batch_labels = batch_labels[unq_labels]
 
-        batch_yy = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
+        target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
+        target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
 
-        collated = {
-                    'clf': {'lbls': [], 'meta_lbls': torch.zeros(batch_size, self.num_clusters)}
-                   }        
+        collated = {}        
         for i, b in enumerate(batch):
             doc_ii[i] = b['docs']['input_ids'][:self.max_len]
             doc_am[i] = b['docs']['attention_mask'][:self.max_len]
@@ -409,14 +412,17 @@ class ANCEDataset(XMLData):
             lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'][:, :self.max_len]
             lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'][:, :self.max_len]
 
-            collated['clf']['lbls'].append(b['clf']['lbls'])
-            collated['clf']['meta_lbls'][i] = b['clf']['meta_lbls']
+            # collated['clf']['lbls'].append(b['clf']['lbls'])
+            # collated['clf']['meta_lbls'][i] = b['clf']['meta_lbls']
 
-            batch_yy[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
+            target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
+            target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
         max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
 
-        collated['target'] = torch.from_numpy(batch_yy) 
+        collated['target'] = torch.from_numpy(target_cnst) 
+        collated['clf']['lbls'] = torch.from_numpy(target_clf)
+        collated['clf']['cands'] = torch.from_numpy(batch_cands)
 
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
         collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
@@ -442,17 +448,13 @@ class QCDataset(ANCEDataset):
             
             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
-        
-        cluster_ids = np.unique(self.label_to_cluster_ids[labels])
-        if cluster_ids[0] == -1:
-            cluster_ids = cluster_ids[1:]
-        cluster_binarized = self.cluster_space.scatter(0, torch.tensor(cluster_ids), 1.0)
+        else:
+            neg_pool = None
 
         out = {
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'clf':  {'lbls': torch.from_numpy(labels).long(), 'meta_lbls': cluster_binarized},
-                'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels},
+                'target':  {'pos_lbls': labels, 'neg_lbls': neg_pool, 'batch_lbls': lbl_idxs} 
               }
         return out
 
