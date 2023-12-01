@@ -23,10 +23,7 @@ class SupConXML(nn.Module):
         self.test_topK = params.test_topK
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
         self.cnt_scale = params.cnt_scale
-        self.ance_ext_negs = params.ance_ext_negs
-        self.random_ext_negs = params.random_ext_negs
         self.label_set = np.arange(self.num_labels)
-        self.add_all_y = params.add_all_y
 
         self.meta_epoch = params.meta_epoch
         self.hidden_dims = params.hidden_dims
@@ -37,7 +34,7 @@ class SupConXML(nn.Module):
         self.temp = nn.Parameter(torch.tensor(20.)) 
         self.init_classifiers(params.sparse)
         self.init_weights()
-
+    
         #https://www.sbert.net/examples/applications/computing-embeddings/README.html
         # MODEL STUFF
         # self.bert = AutoModel.from_pretrained("bert-base-uncased")
@@ -71,12 +68,12 @@ class SupConXML(nn.Module):
     def init_classifiers(self, sparse):
         self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh())
         
-        self.clf_head = nn.Sequential(nn.Dropout(0.25), nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.25))
+        self.clf_head = nn.Sequential(nn.Dropout(0.40), nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.40))
         
         self.ext_classif_embed = nn.Embedding(self.num_labels+1, self.hidden_dims, padding_idx=-1, sparse=sparse)
         self.ext_classif_embed.weight[-1].data.fill_(0)
 
-    def get_embeddings(self, x, is_doc=False):
+    def encode(self, x, is_doc=False):
         bert_out = self.bert({'input_ids': x['input_ids'], 'attention_mask': x['attention_mask']})
         cls_emb, mean_emb = bert_out['sentence_embedding'].clone(), bert_out['sentence_embedding']
 
@@ -88,15 +85,15 @@ class SupConXML(nn.Module):
         else:
             return F.normalize(cnst_emb)
 
-    def get_cluster_embeddings(self, lbl_loader):
+    def get_dataset_embeddings(self, lbl_loader):
         cnst_embeddings = torch.zeros((len(lbl_loader.dataset), self.contrastive_dims)).float().cuda()
         # clf_embeddings = torch.zeros((len(lbl_loader.dataset), self.hidden_dims)).float().cuda()
         self.bert.eval()
         with torch.no_grad():
             for batch in tqdm(lbl_loader):
                 x = {k: v.cuda() for k, v in batch['x'].items()}
-                # cnst_emb, clf_emb = self.get_embeddings(x)
-                cnst_emb = self.get_embeddings(x)
+                # cnst_emb, clf_emb = self.encode(x)
+                cnst_emb = self.encode(x)
                 cnst_embeddings[batch["indices"]] = cnst_emb.detach()
                 # clf_embeddings[batch["indices"]] = clf_emb.detach()
         self.bert.train()
@@ -109,57 +106,29 @@ class SupConXML(nn.Module):
         return loss
 
     def forward(self, docs, lbls = None, clf = None, target = None, 
-                epoch = None, batch_labels = None, lbl_emb_cache = None, 
-                inference = 'anns', k = 100):
+                epoch = None, lbl_emb_cache = None, inference = 'anns', k = 100):
         
         self.is_training = clf is not None
 
-        doc_embs, doc_clf_embs = self.get_embeddings(docs, is_doc = True)
+        doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         
         if self.is_training:
+            target = target['lbls']
             lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
             pos_lab_idx = target.sum(0).nonzero().squeeze()
-            candidates = batch_labels
-            
-            if self.ance_ext_negs and epoch > 5:
-                pos_lbls = {"input_ids": lbls['input_ids'][pos_lab_idx], "attention_mask": lbls['attention_mask'][pos_lab_idx]}
-                lbl_embs = self.get_embeddings(pos_lbls)
-                cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-                loss_doc = self.compute_supcon_loss(cos_sim, target[:, pos_lab_idx])
-                loss_lbl = self.compute_supcon_loss(cos_sim.T, target.T[pos_lab_idx])
-            else:
-                lbl_embs = self.get_embeddings(lbls)
-                cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-                loss_doc = self.compute_supcon_loss(cos_sim, target)
-                loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
+            ext_target = clf['bin_lbls']
+            candidates = clf['cands']
+
+            lbl_embs = self.encode(lbls)
+            cos_sim = (doc_embs @ lbl_embs.T)*self.temp
+            loss_doc = self.compute_supcon_loss(cos_sim, target)
+            loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
             loss_cnst = (loss_doc + loss_lbl)/2
             
-            if self.add_all_y:
-                all_y = list(set(torch.cat(clf['lbls']).numpy()))
-                new_cands = np.setdiff1d(all_y, candidates.cpu().numpy())
-                new_target = np.zeros((cos_sim.shape[0], len(new_cands)))
-                for i in range(cos_sim.shape[0]):
-                    ext = clf['lbls'][i].numpy()
-                    new_target[i] = np.isin(new_cands, ext).astype(np.float32)
-                target = torch.cat((target, torch.from_numpy(new_target).to(target.device)), dim=1)
-                new_cands = torch.from_numpy(new_cands).to(candidates.device)
-                candidates = torch.cat((candidates, new_cands))
-
-            if self.random_ext_negs:
-                all_y = list(set(torch.cat(clf['lbls']).numpy()))
-                non_batch_labels = np.setdiff1d(self.label_set, all_y)
-                random_candidates = np.random.choice(non_batch_labels, 2000, replace=False)
-                random_candidates = torch.from_numpy(random_candidates).to(candidates.device)
-                candidates = torch.cat((candidates, random_candidates))
-
-                zero_target = torch.zeros(doc_clf_embs.shape[0], 2000).to(candidates.device)
-                target = torch.cat((target, zero_target), dim=1)
-
-            # embed_weights = (self.ext_classif_embed(candidates) + lbl_clf_embs)/2
             embed_weights = self.ext_classif_embed(candidates)
             classif_logits = torch.mm(doc_clf_embs, embed_weights.T)
 
-            loss_classif = self.loss_fn(classif_logits, target)
+            loss_classif = self.loss_fn(classif_logits, ext_target)
             return loss_classif, loss_cnst, candidates, classif_logits.sigmoid(), (lf, df)
         
         else:
@@ -167,7 +136,6 @@ class SupConXML(nn.Module):
             if inference == 'anns':
                 return candidates, candidates_scores
             
-            # embed_weights = (self.ext_classif_embed(candidates) + lbl_emb_cache[candidates])/2
             embed_weights = self.ext_classif_embed(candidates)
             candidates_scores = torch.bmm(embed_weights, doc_clf_embs.unsqueeze(-1)).squeeze(-1).float().sigmoid()
         

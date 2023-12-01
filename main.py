@@ -22,7 +22,6 @@ import transformers
 from dense_clustering import cluster_dense_embs
 import math
 
-NUM_LABELS = {'LF-AmazonTitles-1.3M': 1305265, 'LF-WikiSeeAlsoTitles-320K': 312330, 'LF-AmazonTitles-131K': 131073, 'LF-WikiTitles-500K': 501070, 'AmazonTitles-670K': 670091}
 
 def seed_everything(seed=29):
     random.seed(seed)
@@ -50,10 +49,9 @@ def main(params):
         os.makedirs(params.model_dir)
     print(f'Saving Model to: {params.model_dir}')
 
-    params.num_labels = NUM_LABELS[params.dataset]
-
     params.data_path = os.path.join(params.data_dir, params.dataset)
     x_train, trn_xy, x_test, tst_xy, x_label, trn_xy_pairs, inv_prop = create_data(params) if params.create_data else load_data(params)
+    params.num_labels = trn_xy.shape[1]
 
     # train_dataset = XMLData(x_train, x_label, trn_xy, params)
     test_dataset = XMLData(x_test, x_label, tst_xy, params, mode='test')
@@ -86,7 +84,7 @@ def main(params):
             train_order = np.memmap(train_order_fname, dtype=np.int32, mode='w+', shape=(len(train_dataset),))
             train_order[:] = cmat.indices
         
-        train_dl = DataLoader(dataset = train_dataset, num_workers=0, collate_fn=train_dataset.collate_fn, pin_memory=True, 
+        train_dl = DataLoader(dataset = train_dataset, num_workers=4, collate_fn=train_dataset.collate_fn, pin_memory=True, 
                                     batch_sampler=BatchSampler(MySampler(train_dataset, train_order_fname), train_bs_fname, False))
 
     else:
@@ -170,16 +168,13 @@ if __name__ == '__main__':
     parser.add_argument('--graph-topk', type=int, default=10)
 
     parser.add_argument('--num-pos', type=int, default = 2)
-    parser.add_argument('--num-negs', type=int, default = 3)
+    parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--negs', type=str, choices = ['pool', 'top-k'], default = 'top-k')
     parser.add_argument('--margin', type=float, default = 0.3)
     parser.add_argument('--update-count', type=int, default = 1)
     parser.add_argument('--reattach-clf', type=int, default = 25)
     parser.add_argument('--stage', type=int, choices = [0, 1], help = '0 - only contrastive, 1 - both', default = 1)
     parser.add_argument('--ance', action = 'store_true')
-    parser.add_argument('--random-ext-negs', action = 'store_true')
-    parser.add_argument('--ance-ext-negs', action = 'store_true')
-    parser.add_argument('--add-all-y', action = 'store_true')
     params = parser.parse_args()
     main(params)
 

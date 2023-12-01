@@ -19,6 +19,7 @@ from random_walks import PrunedWalk
 from xclib.utils.sparse import retain_topk
 import pickle as pkl
 from torch.nn.utils.rnn import pad_sequence
+from itertools import chain
 from typing import Union, Iterable, Sized, List, Iterator
 
 class MySampler(Sampler[int]):
@@ -393,7 +394,7 @@ class ANCEDataset(XMLData):
         lbl_ii = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
         lbl_am = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
 
-        batch_cands = np.array([x['target']['pos_lbls'] + x['target']['neg_lbls'] for x in batch]).flatten()
+        batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
         _, unq_cands = np.unique(batch_cands, return_index = True)
         batch_cands = batch_cands[unq_cands]
         
@@ -404,29 +405,28 @@ class ANCEDataset(XMLData):
         target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
         target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
 
-        collated = {}        
+        collated = {'target': {'lbls': []}, 'clf': {'lbls': []}}
         for i, b in enumerate(batch):
             doc_ii[i] = b['docs']['input_ids'][:self.max_len]
             doc_am[i] = b['docs']['attention_mask'][:self.max_len]
             
             lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'][:, :self.max_len]
             lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'][:, :self.max_len]
-
-            # collated['clf']['lbls'].append(b['clf']['lbls'])
-            # collated['clf']['meta_lbls'][i] = b['clf']['meta_lbls']
+            
+            collated['clf']['lbls'].append(torch.tensor(b['target']['pos_lbls']))
 
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
             target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
         max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
 
-        collated['target'] = torch.from_numpy(target_cnst) 
-        collated['clf']['lbls'] = torch.from_numpy(target_clf)
+        collated['target']['lbls'] = torch.from_numpy(target_cnst) 
+        collated['target']['batch_labels'] = torch.from_numpy(batch_labels) 
+        collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
         collated['clf']['cands'] = torch.from_numpy(batch_cands)
 
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
         collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
-        collated['batch_labels'] = torch.from_numpy(batch_labels)
 
         return collated
 
@@ -444,17 +444,18 @@ class QCDataset(ANCEDataset):
 
         if hasattr(self, 'negatives'):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-            neg_pool = self.negatives[doc_idx][neg_mask]
+            neg_pool = self.negatives[doc_idx][neg_mask][:30]
             
             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
-            neg_pool = None
+            neg_pool = []
+            neg_lbl_idxs = []
 
         out = {
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'target':  {'pos_lbls': labels, 'neg_lbls': neg_pool, 'batch_lbls': lbl_idxs} 
+                'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} 
               }
         return out
 

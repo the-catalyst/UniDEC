@@ -90,19 +90,22 @@ class Runner:
             den += torch.cumsum(match, dim=0)
 
     def create_anns(self, model, epoch):
-        lbl_norm_embs = model.get_cluster_embeddings(self.label_dl)
+        lbl_norm_embs = model.get_dataset_embeddings(self.label_dl)
         model.anns.build_index(lbl_norm_embs)
         self.latest_anns_ep = epoch
         # return lbl_clf_embs
 
     def create_hard_negatives(self, model, epoch):
+        print("Updating Hard Negatives")
         if self.latest_anns_ep != epoch:
             self.create_anns(model, epoch)
-        doc_embs = model.get_cluster_embeddings(self.doc_dl)
-        num_negs = 50 if self.ance_ext_negs else 30
+        doc_embs = model.get_dataset_embeddings(self.doc_dl)
+        num_negs = 50
         all_preds = model.anns.search(doc_embs.float(), k = num_negs) # NOTE: removed positives in dataset
-        all_preds = all_preds[0].cpu().numpy()
-        np.save(self.model_dir + '/hard_negatives.npy', all_preds)
+        hard_negs = all_preds[0].cpu().numpy()
+        hn_score = all_preds[1].cpu().numpy()
+        np.save(self.model_dir + '/hard_negatives.npy', hard_negs)
+        # np.save(self.model_dir + '/hard_negs_score.npy', hn_score)
         self.train_dl.dataset.reload_negatives()
         return doc_embs
 
@@ -111,7 +114,7 @@ class Runner:
             if (epoch - cl_start) % cl_update == 0:
                 if embs is None:
                     print(f'Started creating updated label text embeddings at {time.ctime()}')            
-                    embs, _ = model.get_cluster_embeddings(self.doc_dl)
+                    embs, _ = model.get_dataset_embeddings(self.doc_dl)
                     print(f'Query embeddings created at {time.ctime()}')
                 
                 self.cluster_mat = cluster_dense_embs(embs, embs.device, tree_depth=self.tree_depth).tocsr()
@@ -156,21 +159,17 @@ class Runner:
                 if self.cnt_scale != -1:
                     loss_cntst = loss_cntst * self.cnt_scale
                     loss_classif = loss_classif * (1 - self.cnt_scale)
-                    # loss_classif = self.cnt_scale * loss_classif
 
             lf += stats[0]
             df += stats[1]
 
-            # if self.stage == 0:
-            #     self.scaler.scale(loss_cntst).backward()
-            # else:
             self.scaler.scale(loss_cntst).backward(retain_graph = True)
             train_loss_cnstst += loss_cntst.item()
             
             if loss_classif is not None:
                 self.scaler.scale(loss_classif).backward()
                 train_loss_classif += loss_classif.item()
-                pbar.set_postfix({'ContL': loss_cntst.item(), 'GanL': loss_classif.item()})
+                pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_classif.item()})
             else:
                 pbar.set_postfix({'ContL': loss_cntst.item()})
             
@@ -183,7 +182,6 @@ class Runner:
                 preds = torch.topk(probs, self.top_k)[1]
                 preds = candidates[preds]
                 self.predict(preds, batch['clf']['lbls'])
-            
             
             
         train_loss_classif /= len(self.train_dl)
@@ -228,9 +226,9 @@ class Runner:
                 torch.cuda.empty_cache()
                 if hasattr(model, 'ext_classif_embed'):
                     self.test(model, params, init, 'clf') #, label_cache)
-
-            doc_embs = self.create_hard_negatives(model, init) if params.ance else None
-                
+            
+            doc_embs = self.create_hard_negatives(model, init) if init >= params.cl_start else None
+            
             if self.qc_batch:
                 self.update_clustered_batches(model, init, params.model_dir, params.cl_start, params.eval_step, doc_embs)
 
@@ -243,14 +241,14 @@ class Runner:
 
         torch.cuda.empty_cache()
 
-        if params.num_epochs <= 150:
-            self.dense_scheduler = get_cosine_schedule_with_warmup(
-                                    self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
-                                    num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
-        else:
-            self.dense_scheduler = get_linear_schedule_with_warmup(
-                                    self.dense_optimizer, num_warmup_steps=5*steps_per_epoch, 
-                                    num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+        # if params.num_epochs <= 150:
+        #     self.dense_scheduler = get_cosine_schedule_with_warmup(
+        #                             self.dense_optimizer, num_warmup_steps = 2*steps_per_epoch, 
+        #                             num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+        # else:
+        self.dense_scheduler = get_linear_schedule_with_warmup(
+                                self.dense_optimizer, num_warmup_steps = 5*steps_per_epoch, 
+                                num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
 
         doc_embs = None
 
@@ -272,7 +270,7 @@ class Runner:
                 if hasattr(model, 'ext_classif_embed'):
                     self.test(model, params, epoch, 'clf') #, label_cache)
 
-                doc_embs = self.create_hard_negatives(model, epoch) if params.ance else None
+                doc_embs = self.create_hard_negatives(model, epoch) if epoch >= params.cl_start else None                
                 
                 if self.qc_batch:
                     self.update_clustered_batches(model, epoch, params.model_dir, params.cl_start, params.eval_step, doc_embs)
