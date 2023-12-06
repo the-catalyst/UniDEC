@@ -1,11 +1,11 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 import numpy as np
 import os
 from tqdm import tqdm
 import scipy.sparse as sp
-from training_schedule import ThreePhaseOneCycleLR
 from transformers import AdamW, get_cosine_schedule_with_warmup, get_linear_schedule_with_warmup
 from torch.cuda.amp import GradScaler
 from dense_clustering import cluster_dense_embs
@@ -37,25 +37,31 @@ class Runner:
         self.cnt_scale = params.cnt_scale
         self.ance = params.ance
         self.latest_anns_ep = 0
-        self.ance_ext_negs = params.ance_ext_negs
+        self.norm_classifier = params.norm_classifier
 
         self.logger = logging.basicConfig(level=logging.INFO, filename=f"./out/{params.model_name}.log", filemode="w")
 
         self.tree_depth = int(math.log(self.num_train/params.batch_size, 2))
+
 
     def save_model(self, model, epoch, name):
         checkpoint = {
             'state_dict': model.state_dict(),
             'scaler': self.scaler.state_dict(),
             'dense_optimizer': self.dense_optimizer.state_dict(),
+            # 'sparse_optimizer': self.sparse_optimizer.state_dict(),
             'epoch': epoch,
             'rand_state': np.random.get_state()
         }
         torch.save(checkpoint, name)
 
-    def load_model(self, model, name):
-        checkpoint = torch.load(name)
+    def load_model(self, model, model_path):
+        print(f'loading model from {model_path}')
+        logging.info(f'loading model from {model_path}')
+
+        checkpoint = torch.load(model_path)
         model.load_state_dict(checkpoint['state_dict'])
+        # self.sprase_optimizer.load_state_dict(checkpoint['sparse_optimizer'])
         self.dense_optimizer.load_state_dict(checkpoint['dense_optimizer'])
         self.scaler.load_state_dict(checkpoint['scaler'])
         init = checkpoint['epoch']
@@ -93,7 +99,16 @@ class Runner:
         lbl_norm_embs = model.get_dataset_embeddings(self.label_dl)
         model.anns.build_index(lbl_norm_embs)
         self.latest_anns_ep = epoch
-        # return lbl_clf_embs
+        return lbl_norm_embs
+
+    def create_dot_anns(self, model):
+        lbl_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
+        model.anns.build_index(lbl_embs)
+
+    def create_combined_anns(self, model, lbl_norm_embs):
+        lbl_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
+        lbl_both_embs = torch.hstack((lbl_norm_embs, lbl_embs))
+        model.anns.build_index(lbl_both_embs)
 
     def create_hard_negatives(self, model, epoch):
         print("Updating Hard Negatives")
@@ -142,7 +157,7 @@ class Runner:
         return batch
 
     def fit_one_epoch(self, model, epoch, negs='top-k'):
-        train_loss_classif, train_loss_cnstst = 0.0, 0.0
+        train_loss_clf, train_loss_cnstst = 0.0, 0.0
         self.extreme_count = torch.zeros(self.top_k, dtype=torch.int32).to(self.DEVICE)
 
         model.train()
@@ -151,14 +166,15 @@ class Runner:
         pbar = tqdm(self.train_dl, desc=f"Epoch {epoch}")
         for step, batch in enumerate(pbar):
             batch = self.send_to_cuda(batch)
+            # self.sparse_optimizer.zero_grad()
             self.dense_optimizer.zero_grad()
             
             with torch.cuda.amp.autocast():
-                loss_classif, loss_cntst, candidates, probs, stats = model(**batch, epoch = epoch)
+                loss_clf, loss_cntst, candidates, probs, stats = model(**batch, epoch = epoch)
                 
                 if self.cnt_scale != -1:
                     loss_cntst = loss_cntst * self.cnt_scale
-                    loss_classif = loss_classif * (1 - self.cnt_scale)
+                    loss_clf = loss_clf * (1 - self.cnt_scale)
 
             lf += stats[0]
             df += stats[1]
@@ -166,15 +182,17 @@ class Runner:
             self.scaler.scale(loss_cntst).backward(retain_graph = True)
             train_loss_cnstst += loss_cntst.item()
             
-            if loss_classif is not None:
-                self.scaler.scale(loss_classif).backward()
-                train_loss_classif += loss_classif.item()
-                pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_classif.item()})
+            if loss_clf is not None:
+                self.scaler.scale(loss_clf).backward()
+                train_loss_clf += loss_clf.item()
+                pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_clf.item()})
             else:
                 pbar.set_postfix({'ContL': loss_cntst.item()})
             
             if (step + 1) % self.update_count == 0:
+                # self.scaler.step(self.sparse_optimizer)
                 self.scaler.step(self.dense_optimizer)
+                # self.sparse_scheduler.step()
                 self.dense_scheduler.step()
                 self.scaler.update()
             
@@ -184,10 +202,10 @@ class Runner:
                 self.predict(preds, batch['clf']['lbls'])
             
             
-        train_loss_classif /= len(self.train_dl)
+        train_loss_clf /= len(self.train_dl)
         train_loss_cnstst /= len(self.train_dl)
 
-        print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.dense_scheduler.get_last_lr()]},  Classif Loss: {train_loss_classif:.5f}, Contr Loss:  {train_loss_cnstst:.4f}")
+        print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.dense_scheduler.get_last_lr()]},  Classif Loss: {train_loss_clf:.4f}, Contr Loss:  {train_loss_cnstst:.4f}")
         print(f'Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}')
         logging.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnstst:.4f}, Avg. Labels/Doc: {(lf/len(self.train_dl)):.2f}, Avg. Labels/batch: {(df/len(self.train_dl)):.2f}")
 
@@ -197,6 +215,13 @@ class Runner:
             logging.info(f'Extreme Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n')
 
     def train(self, model, params, shortlist=False):
+
+        pattern = "%"*100 + '\n'
+        print(model)
+        logging.info(model)
+        print(pattern + str(params) + '\n' + pattern)
+        logging.info(pattern + str(params) + '\n' + pattern)
+
         self.best_train_Loss = float('Inf')
         self.best_test_acc = 0
         self.model_dir = params.model_dir
@@ -205,6 +230,10 @@ class Runner:
         lr = params.lr
 
         self.dense_optimizer = AdamW(model.dense_grouped_params, lr=lr)
+        # self.sparse_optimizer = AdamW(model.dense_grouped_params, lr=lr)
+        # self.sparse_optimizer = optim.SparseAdam(model.sparse_grouped_params,lr=lr) ##ADDED
+        # self.sparse_optimizer = optim.SGD(model.sparse_grouped_params, lr=lr, momentum=0.9) ##ADDED
+        
         self.scaler = GradScaler()
 
         init = 0
@@ -212,43 +241,34 @@ class Runner:
         steps_per_epoch = math.ceil(len(self.train_dl)/self.update_count)
 
         if len(params.load_model):
-            params.load_model = os.path.join(params.model_dir, params.load_model)
-            print(f'loading model from {params.load_model}')
-            logging.info(f'loading model from {params.load_model}')
-            model, init = self.load_model(model, params.load_model)
-            last_batch = init*steps_per_epoch
+            model, init = self.load_model(model, os.path.join(params.model_dir, params.load_model))
+            doc_embs = None
 
-            # label_cache = self.create_anns(model, init)
-            self.create_anns(model, init)
-            
             if params.test:
-                self.test(model, params, init, 'anns')
-                torch.cuda.empty_cache()
-                if hasattr(model, 'ext_classif_embed'):
-                    self.test(model, params, init, 'clf') #, label_cache)
+                if params.model == 'SupConXML':
+                    doc_embs = self.evaluate_SupCon(model, params, init)
+                else:
+                    doc_embs = self.evaluate_BCE(model, params, init)
             
-            doc_embs = self.create_hard_negatives(model, init) if init >= params.cl_start else None
-            
+            if (doc_embs is None and init >= params.cl_start):
+                doc_embs = self.create_hard_negatives(model, init) 
+
             if self.qc_batch:
-                self.update_clustered_batches(model, init, params.model_dir, params.cl_start, params.eval_step, doc_embs)
+                self.update_clustered_batches(model, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
 
         elif params.test:
-            # label_cache = self.create_anns(model, init)
-            self.create_anns(model, init)
-            self.test(model, params, init, 'anns')
-            self.test(model, params, init, 'clf') #, label_cache)
+            self.evaluate(model, params)
             return
 
         torch.cuda.empty_cache()
 
-        # if params.num_epochs <= 150:
-        #     self.dense_scheduler = get_cosine_schedule_with_warmup(
-        #                             self.dense_optimizer, num_warmup_steps = 2*steps_per_epoch, 
-        #                             num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
-        # else:
         self.dense_scheduler = get_linear_schedule_with_warmup(
-                                self.dense_optimizer, num_warmup_steps = 5*steps_per_epoch, 
+                                self.dense_optimizer, num_warmup_steps = 3*steps_per_epoch, 
                                 num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
+
+        # self.sparse_scheduler = get_linear_schedule_with_warmup(
+        #                         self.sparse_optimizer, num_warmup_steps = 3*steps_per_epoch, 
+        #                         num_training_steps=params.num_epochs*steps_per_epoch, last_epoch=last_batch)
 
         doc_embs = None
 
@@ -259,22 +279,42 @@ class Runner:
             self.save_model(model, epoch, params.model_dir + f'/model_latest.pth')
             
             if (epoch - 5) % params.eval_step == 0:
-                print('Evaluating with anns')
-                logging.info('Evaluating with anns')
+                if params.model == 'SupConXML':
+                    doc_embs = self.evaluate_SupCon(model, params, epoch)
+                else:
+                    doc_embs = self.evaluate_BCE(model, params, epoch)
                 
-                # label_cache = self.create_anns(model, epoch)
-                self.create_anns(model, epoch)
-                
-                self.test(model, params, epoch, 'anns')
-                torch.cuda.empty_cache()
-                if hasattr(model, 'ext_classif_embed'):
-                    self.test(model, params, epoch, 'clf') #, label_cache)
+            if self.qc_batch:
+                self.update_clustered_batches(model, epoch, params.model_dir, params.cl_start, params.cl_update, doc_embs)
 
-                doc_embs = self.create_hard_negatives(model, epoch) if epoch >= params.cl_start else None                
-                
-                if self.qc_batch:
-                    self.update_clustered_batches(model, epoch, params.model_dir, params.cl_start, params.eval_step, doc_embs)
 
+    def evaluate_SupCon(self, model, params, epoch):
+        if hasattr(model, 'ext_classif_embed'):
+            self.create_dot_anns(model)
+            self.test(model, params, epoch, 'clf')
+            torch.cuda.empty_cache()
+
+        lbl_norm_embs = self.create_anns(model, epoch)
+        self.test(model, params, epoch, 'anns')
+
+        doc_embs = self.create_hard_negatives(model, epoch) if epoch >= params.cl_start else None
+        torch.cuda.empty_cache()
+
+        if hasattr(model, 'ext_classif_embed'):
+            self.create_combined_anns(model, lbl_norm_embs)
+            self.test(model, params, epoch, 'both')
+        
+        return doc_embs
+
+    def evaluate_BCE(self, model, params, epoch):
+        self.create_anns(model, epoch)
+        self.test(model, params, epoch, 'anns')
+        self.test(model, params, epoch, 'clf')
+
+        doc_embs = self.create_hard_negatives(model, epoch) if epoch >= params.cl_start else None
+        torch.cuda.empty_cache()
+        
+        return doc_embs
 
     def test(self, model, params, epoch=0, inference = 'clf', label_cache = None):
         model.eval()

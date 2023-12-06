@@ -16,8 +16,7 @@ from data_utils import *
 from ShortXMLData import *
 import Runner
 from SupConXML import SupConXML
-from GandalfXML import GandalfXML
-from MoreSanityBERT import MoreSanityBERT
+from SupConBCE import SupConBCE
 import transformers
 from dense_clustering import cluster_dense_embs
 import math
@@ -37,10 +36,6 @@ def main(params):
 
     seed_everything(params.seed)
     print(f"Initialized seed to {params.seed}")
-
-    print("%"*100)
-    print(params)
-    print("%"*100)
 
     DEVICE = torch.cuda.current_device()
 
@@ -103,9 +98,6 @@ def main(params):
                                 num_workers=4, collate_fn=DocDataset.collate_fn, pin_memory=True)
 
     model = globals()[params.model](params, train_dl.dataset)
-    
-    print(model)
-    print("%"*100, '\n')
 
     runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], inv_prop, train_order, train_bs, cluster_mat, params)
     runner.train(model, params)    
@@ -137,7 +129,7 @@ if __name__ == '__main__':
     parser.add_argument('--train-topK', type=int, default = 20, help = 'Max clusters to be taken at train time')
     parser.add_argument('--test-topK', type=int, default = 1000, help = 'Max clusters to be taken at test time')
     parser.add_argument('--shortlist-size', type=int, default = 1000, help = 'Labels to consider for loss')
-    parser.add_argument('--model', type=str, default='BERTEncoderOrg') #, choices=['InceptionXML', 'InceptionPlus', 'CondIncXML', 'SqeIncXML', 'BERTEncoder', 'BERTEncoderOrg', 'Astec'])
+    parser.add_argument('--model', type=str, default='SupConXML') 
     parser.add_argument('--batch-on-labels', action='store_true')
     parser.add_argument('--qc-batch', action='store_true')
     
@@ -175,6 +167,7 @@ if __name__ == '__main__':
     parser.add_argument('--reattach-clf', type=int, default = 25)
     parser.add_argument('--stage', type=int, choices = [0, 1], help = '0 - only contrastive, 1 - both', default = 1)
     parser.add_argument('--ance', action = 'store_true')
+    parser.add_argument('--norm-classifier', action = 'store_true')
     params = parser.parse_args()
     main(params)
 

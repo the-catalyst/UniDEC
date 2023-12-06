@@ -394,16 +394,16 @@ class ANCEDataset(XMLData):
         lbl_ii = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
         lbl_am = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
 
-        batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
-        _, unq_cands = np.unique(batch_cands, return_index = True)
-        batch_cands = batch_cands[unq_cands]
+        # batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
+        # _, unq_cands = np.unique(batch_cands, return_index = True)
+        # batch_cands = batch_cands[unq_cands]
         
         batch_labels = np.array([x['target']['batch_lbls'] for x in batch]).flatten()
         _, unq_labels = np.unique(batch_labels, return_index = True)
         batch_labels = batch_labels[unq_labels]
 
         target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
-        target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
+        # target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
 
         collated = {'target': {'lbls': []}, 'clf': {'lbls': []}}
         for i, b in enumerate(batch):
@@ -416,14 +416,14 @@ class ANCEDataset(XMLData):
             collated['clf']['lbls'].append(torch.tensor(b['target']['pos_lbls']))
 
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
-            target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
+            # target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
         max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
 
         collated['target']['lbls'] = torch.from_numpy(target_cnst) 
         collated['target']['batch_labels'] = torch.from_numpy(batch_labels) 
-        collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
-        collated['clf']['cands'] = torch.from_numpy(batch_cands)
+        # collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
+        # collated['clf']['cands'] = torch.from_numpy(batch_cands)
 
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
         collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
