@@ -39,13 +39,14 @@ class SupConXML(nn.Module):
         self.dense_grouped_params = [
             {'params': [p for n, p in [*self.bert.named_parameters()] if not any(nd in n for nd in no_decay)], 'weight_decay': wd, 'lr': lr},
             {'params': [p for n, p in [*self.bert.named_parameters()] if any(nd in n for nd in no_decay)], 'weight_decay': 0.0, 'lr': lr},
-            {'params': [*self.cnst_head[0].parameters()] + [*self.clf_head[1].parameters()], 'weight_decay': wd, 'lr': lr*5},
-            {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': lr*5}
+            {'params': [*self.cnst_head[0].parameters()] + [*self.clf_head[0].parameters()], 'weight_decay': wd, 'lr': lr*2},
+            {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': lr*10}
         ]
-    
+
     def init_classifiers(self, sparse):
         self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh(), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
+        nn.init.zeros_(self.cnst_head[0].bias)
 
         self.ext_drop = nn.Dropout(0.1)
 
@@ -94,10 +95,14 @@ class SupConXML(nn.Module):
         doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         
         if self.is_training:
-            candidates = target['batch_labels']
+            # candidates = target['batch_labels']
             target = target['lbls']
+            candidates = clf['cands']
+            target_clf = clf['bin_lbls']
+
             lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
             pos_lab_idx = target.sum(0).nonzero().squeeze()
+            pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
             
             lbl_embs = self.encode(lbls)
             
@@ -109,9 +114,9 @@ class SupConXML(nn.Module):
 
             #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
             lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
-            dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp/2
-            loss_dot_doc = self.compute_supcon_loss(dot_sim, target)
-            loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_lab_idx], target.T[pos_lab_idx])
+            dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
+            loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
+            loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
             loss_clf = (loss_dot_doc + loss_dot_lbl)/2
             
             return loss_clf, loss_cnst, candidates, dot_sim.sigmoid(), (lf, df)

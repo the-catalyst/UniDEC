@@ -147,7 +147,7 @@ if __name__ == '__main__':
     parser.add_argument('--cl-update', type=int, default=5, help='Num epochs between in-batch reclustering')
 
     #Parabel Cluster params
-    parser.add_argument('--cluster-name', default='clusters_eclare_sanity.pkl')
+    parser.add_argument('--cluster-name', default='label_clusters.pkl')
     parser.add_argument('--b-factors', default=[16], type=int, nargs='+')
     parser.add_argument('--cluster-method', default='AugParabel')
     parser.add_argument('--verbose-lbs', type=int, default=500)

@@ -14,6 +14,7 @@ import gc
 import time
 from torch.nn.utils import rnn
 import logging
+from torch_sparse_adamw import SparseAdamW
 
 class Runner:
     def __init__(self, dataloaders, inv_prop, train_order, train_bs, cluster_mat, params, top_k=5):
@@ -24,7 +25,7 @@ class Runner:
         self.num_train, self.num_test = len(self.train_dl.dataset), len(self.test_dl.dataset)
         self.top_k = top_k
         self.DEVICE = torch.cuda.current_device()
-        self.inv_prop = torch.from_numpy(inv_prop).to(self.DEVICE)
+        self.inv_prop = torch.from_numpy(inv_prop.astype(np.float64)).to(self.DEVICE)
         self.update_count = params.update_count
         self.stage = params.stage
         self.qc_batch = train_order is not None
@@ -179,15 +180,18 @@ class Runner:
             lf += stats[0]
             df += stats[1]
 
-            self.scaler.scale(loss_cntst).backward(retain_graph = True)
+            self.scaler.scale(loss_clf).backward(retain_graph = True)
+            train_loss_clf += loss_clf.item()
+            self.scaler.scale(loss_cntst).backward()
             train_loss_cnstst += loss_cntst.item()
+            pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_clf.item()})
             
-            if loss_clf is not None:
-                self.scaler.scale(loss_clf).backward()
-                train_loss_clf += loss_clf.item()
-                pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_clf.item()})
-            else:
-                pbar.set_postfix({'ContL': loss_cntst.item()})
+            # if loss_clf is not None:
+            #     self.scaler.scale(loss_clf).backward()
+            #     train_loss_clf += loss_clf.item()
+            #     pbar.set_postfix({'ContL': loss_cntst.item(), 'ClfL': loss_clf.item()})
+            # else:
+            #     pbar.set_postfix({'ContL': loss_cntst.item()})
             
             if (step + 1) % self.update_count == 0:
                 # self.scaler.step(self.sparse_optimizer)
@@ -230,9 +234,8 @@ class Runner:
         lr = params.lr
 
         self.dense_optimizer = AdamW(model.dense_grouped_params, lr=lr)
-        # self.sparse_optimizer = AdamW(model.dense_grouped_params, lr=lr)
+        # self.sparse_optimizer = SparseAdamW(model.sparse_grouped_params, lr=lr)
         # self.sparse_optimizer = optim.SparseAdam(model.sparse_grouped_params,lr=lr) ##ADDED
-        # self.sparse_optimizer = optim.SGD(model.sparse_grouped_params, lr=lr, momentum=0.9) ##ADDED
         
         self.scaler = GradScaler()
 
@@ -329,7 +332,7 @@ class Runner:
                 clf = batch.pop('clf')
                 batch = self.send_to_cuda(batch)
                 with torch.cuda.amp.autocast():
-                    candidates, probs = model(**batch, inference = inference, k=100) # lbl_emb_cache = label_cache)
+                    candidates, probs = model(**batch, inference = inference, k=20) # lbl_emb_cache = label_cache)
 
                 if hasattr(self, 'filter_test'): # Filtering LF test labels
                     logits = torch.zeros((candidates.shape[0], params.num_labels+1)).to(self.DEVICE)

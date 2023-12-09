@@ -45,23 +45,24 @@ class SupConBCE(nn.Module):
 
         lr = params.lr
         no_decay = ['LayerNorm.weight']
-        wd = 0.
+        wd = 0.05
         
         clf_lambda = (1-params.cnt_scale)
         self.dense_grouped_params = [
             {'params': [p for n, p in [*self.bert.named_parameters()] if not any(nd in n for nd in no_decay)], 'weight_decay': wd, 'lr': lr},
             {'params': [p for n, p in [*self.bert.named_parameters()] if any(nd in n for nd in no_decay)], 'weight_decay': 0.0, 'lr': lr},
-            {'params': [*self.cnst_head[0].parameters()], 'weight_decay': wd/10, 'lr': lr*5},
-            {'params': [*self.clf_head[1].parameters()] + [*self.ext_classif_embed.parameters()], 'weight_decay': wd/10, 'lr': lr*5},
+            {'params': [*self.cnst_head[0].parameters()] + [*self.clf_head[1].parameters()], 'weight_decay': wd, 'lr': lr*2},
+            {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': lr*10},
         ]
     
     def init_classifiers(self, sparse):
-        self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh())
+        self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh(), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
+        nn.init.zeros_(self.cnst_head[0].bias)
         
-        self.clf_head = nn.Sequential(nn.Dropout(0.40), nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.4))
-        nn.init.xavier_uniform_(self.clf_head[1].weight)
-        nn.init.zeros_(self.clf_head[1].bias)        
+        self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.3))
+        nn.init.xavier_uniform_(self.clf_head[0].weight)
+        nn.init.zeros_(self.clf_head[0].bias)
         
         self.ext_classif_embed = nn.Embedding(self.num_labels+1, self.hidden_dims, padding_idx=-1, sparse=sparse)
         nn.init.xavier_uniform_(self.ext_classif_embed.weight[:-1])
@@ -107,12 +108,13 @@ class SupConBCE(nn.Module):
         doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         
         if self.is_training:
-            candidates = target['batch_labels']
+            # candidates = target['batch_labels']
             target = target['lbls']
+            target_clf = clf['bin_lbls']
+            candidates = clf['cands']
+
             lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
             pos_lab_idx = target.sum(0).nonzero().squeeze()
-            # ext_target = clf['bin_lbls']
-            # candidates = clf['cands']
 
             lbl_embs = self.encode(lbls)
             cos_sim = (doc_embs @ lbl_embs.T)*self.temp
@@ -123,7 +125,7 @@ class SupConBCE(nn.Module):
             embed_weights = self.ext_classif_embed(candidates)
             classif_logits = torch.mm(doc_clf_embs, embed_weights.T)
 
-            loss_classif = self.loss_fn(classif_logits, target)
+            loss_classif = self.loss_fn(classif_logits, target_clf)
             return loss_classif, loss_cnst, candidates, classif_logits.sigmoid(), (lf, df)
         
         else:

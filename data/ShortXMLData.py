@@ -105,7 +105,6 @@ class XMLData(Dataset):
     def __init__(self, X_docs, X_lbls, Y, params, mode = 'train'):
         self.batch_on_labels = params.batch_on_labels and mode == 'train'
         self.num_labels = params.num_labels
-        self.seq_len = params.seq_len
         self.mode = mode
         self.X_docs, self.X_lbls, self.Y_lbls, self.Y_docs = X_docs, X_lbls, Y, Y.transpose().tocsr()
         self.freq = np.sum(Y, axis=1).A.squeeze()
@@ -114,129 +113,7 @@ class XMLData(Dataset):
             filter_test = np.loadtxt(os.path.join(params.data_path, 'filter_labels_test.txt'))
             self.filter_test = torch.from_numpy(filter_test.astype(np.int64)) 
 
-        if 'Titles' in params.dataset:
-            self.TreeX = du.read_sparse_file(os.path.join(params.data_path, f'trn_X_Xf.txt'), dtype=np.float32)
-        
-        # if mode == 'train':
-        if 'eclare' in params.cluster_name:
-            self.tree = EclareTree(b_factors=params.b_factors, method=params.cluster_method, 
-                                leaf_size=params.num_labels, force_shallow=True)
-            self.build_eclare(params)
-        elif 'decaf' in params.cluster_name or 'astec' in params.cluster_name:
-            self.tree = DecafTree(b_factors=params.b_factors, method='parabel', force_shallow=True)
-            self.build_astec(params)
-        else:
-            raise ValueError("Clustering type not implemented")        
-
-    def _init_clusters_(self, label_clusters):
-        self.label_clusters = label_clusters
-        self.num_clusters = len(label_clusters)
-        self.cluster_space = torch.zeros(self.num_clusters)
-        self.label_to_cluster_ids = np.zeros(self.num_labels, dtype=np.int64) - 1
-        for idx, labels in enumerate(self.label_clusters):
-            self.label_to_cluster_ids[labels] = idx
-
-    def build_astec(self, params, label_repr=None):
-        print(f"Loading clusters from {params.cluster_name}")
-        if not os.path.exists(os.path.join(params.data_path, params.cluster_name)):
-            label_repr = self.create_label_fts_vec() if label_repr is None else label_repr
-            if 'decaf' in params.cluster_name:
-                self.tree.fit(label_repr)
-            elif 'astec' in params.cluster_name:
-                self.tree.fit(label_repr, self.Y_lbls, params.dataset)
-            self.tree.save(os.path.join(params.data_path, params.cluster_name))
-        else:
-            self.tree.load(os.path.join(params.data_path, params.cluster_name))
-        clusters = self.tree._get_cluster_depth(0)
-        self._init_clusters_(clusters)
-        return clusters
-
-    def create_label_fts_vec(self):
-        _labels = self.Y_lbls.transpose()
-        _features = self.TreeX
-        lbl_cnt = _labels.dot(_features).tocsr()
-        lbl_cnt = retain_topk(lbl_cnt, k=1000)
-        return lbl_cnt
-    
-    def load_graph(self, params, word_embeds=None):
-        print(os.path.join(params.data_path, params.graph_name))
-        if not os.path.exists(os.path.join(
-                params.data_path, params.graph_name)):
-            # trn_y = du.read_sparse_file(os.path.join(params.data_path, 'trn_X_Y.txt'))
-            # valid_lbs = np.loadtxt(params.label_indices, dtype=int)
-            # trn_y = trn_y.tocsc()[:, valid_lbs]
-            trn_y = self.Y_lbls
-            n_lbs = trn_y.shape[1]
-            diag = np.ones(n_lbs, dtype=np.int)
-
-            if params.verbose_lbs > 0:
-                verbose_labels = np.where(np.ravel(trn_y.sum(axis=0) > params.verbose_lbs))[0]
-                print("Verbose_labels:", verbose_labels.size)
-                diag[verbose_labels] = 0
-            else:
-                verbose_labels = np.asarray([])
-            
-            diag = sp.diags(diag, shape=(n_lbs, n_lbs))
-            print("Avg: labels", trn_y.nnz/trn_y.shape[0])
-            trn_y = trn_y.dot(diag).tocsr()
-            trn_y.eliminate_zeros()
-            yf = None
-            if word_embeds is not None:
-                print("Using label features for PrunedWalk")
-                emb = word_embeds.detach().cpu().numpy()
-                yf = normalize(self.Yf.dot(emb)[:-1])
-            graph = PrunedWalk(trn_y, yf=yf).simulate(
-                params.walk_len, params.p_reset,
-                params.graph_topk, max_dist=params.prune_max_dist)
-            if verbose_labels.size > 0:
-                graph = graph.tolil()
-                graph[verbose_labels, verbose_labels] = 1
-                graph = graph.tocsr()
-            sp.save_npz(os.path.join(
-                params.data_path, params.graph_name), graph)
-        else:
-            graph = sp.load_npz(os.path.join(
-                params.data_path, params.graph_name))
-        return graph
-
-    def build_eclare(self, params, label_repr=None, word_embeds=None):
-        print(f"Loading clusters from {params.cluster_name}")
-        if not os.path.exists(os.path.join(params.data_path, params.cluster_name)):
-            lbl_cnt = self.create_label_fts_vec() if label_repr is None else label_repr
-            freq_y = np.ravel(self.Y_lbls.sum(axis=0))
-            
-            verb_lbs, norm_lbs = np.asarray([]), np.arange(freq_y.size)
-            if params.verbose_lbs > 0:
-                verb_lbs = np.where(freq_y > params.verbose_lbs)[0]
-                norm_lbs = np.where(freq_y <= params.verbose_lbs)[0]
-
-            label_graph = self.load_graph(params, word_embeds)
-            n_gph = normalize_graph(label_graph)
-
-            if params.cluster_method == 'AugParabel':
-                print("Augmenting graphs")
-                if isinstance(lbl_cnt, np.ndarray):
-                    print("Using Dense Features")
-                    lbl_cnt = n_gph.dot(normalize(lbl_cnt))
-                elif sp.issparse(lbl_cnt):
-                    print("Using Sparse Features")
-                    print("Avg features", lbl_cnt.nnz / lbl_cnt.shape[0])
-                    lbl_cnt = n_gph.dot(lbl_cnt).tocsr()
-                    lbl_cnt = retain_topk(lbl_cnt.tocsr(), k=1000).tocsr()
-                    print("Avg features", lbl_cnt.nnz / lbl_cnt.shape[0])
-                else:
-                    print("Do not understand the type")
-                    exit(0)
-            self.tree.fit(norm_lbs, verb_lbs, lbl_cnt)
-            self.tree.save(os.path.join(params.data_path, params.cluster_name))
-        else:
-            self.tree.load(os.path.join(params.data_path, params.cluster_name))
-        clusters = self.tree._get_cluster_depth(0)
-        self._init_clusters_(clusters)
-        return clusters
-    
     def collate_fn(self, batch):
-        # X_doc, X_lbl, lbl_indices, clusters, pos_ind, pos_inds, idx
         random_pos_indices = None
         collated = {'docs': None, 'clf': {'lbls': None, 'meta_lbls': None}}
         
@@ -341,6 +218,7 @@ class ANCEDataset(XMLData):
         self.batch_shape = (params.batch_size, params.seq_len)
         self.bs = params.batch_size
         self.max_len = params.seq_len
+        self.max_lbl_len = 20
         if params.ance:
             self.negatives_file = params.model_dir + '/hard_negatives.npy'
             if os.path.exists(self.negatives_file):
@@ -369,15 +247,9 @@ class ANCEDataset(XMLData):
             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
 
-        cluster_ids = np.unique(self.label_to_cluster_ids[labels])
-        if cluster_ids[0] == -1:
-            cluster_ids = cluster_ids[1:]
-        cluster_binarized = self.cluster_space.scatter(0, torch.tensor(cluster_ids), 1.0)
-
         out = {
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'clf':  {'lbls': torch.from_numpy(labels).long(), 'meta_lbls': cluster_binarized},
                 'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
               }
         return out
@@ -391,39 +263,39 @@ class ANCEDataset(XMLData):
         doc_ii = torch.zeros(batch_size, self.max_len, dtype = torch.int32)
         num_lbls = len(batch[0]['lbls']['input_ids'])
 
-        lbl_ii = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
-        lbl_am = torch.zeros(num_lbls*batch_size, self.max_len, dtype = torch.int32)
+        lbl_ii = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
+        lbl_am = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
 
-        # batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
-        # _, unq_cands = np.unique(batch_cands, return_index = True)
-        # batch_cands = batch_cands[unq_cands]
+        batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
+        _, unq_cands = np.unique(batch_cands, return_index = True)
+        batch_cands = batch_cands[unq_cands]
         
         batch_labels = np.array([x['target']['batch_lbls'] for x in batch]).flatten()
         _, unq_labels = np.unique(batch_labels, return_index = True)
         batch_labels = batch_labels[unq_labels]
 
         target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
-        # target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
+        target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
 
         collated = {'target': {'lbls': []}, 'clf': {'lbls': []}}
         for i, b in enumerate(batch):
             doc_ii[i] = b['docs']['input_ids'][:self.max_len]
             doc_am[i] = b['docs']['attention_mask'][:self.max_len]
             
-            lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'][:, :self.max_len]
-            lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'][:, :self.max_len]
+            lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'][:, :self.max_lbl_len]
+            lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'][:, :self.max_lbl_len]
             
             collated['clf']['lbls'].append(torch.tensor(b['target']['pos_lbls']))
 
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
-            # target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
+            target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
         max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
 
         collated['target']['lbls'] = torch.from_numpy(target_cnst) 
         collated['target']['batch_labels'] = torch.from_numpy(batch_labels) 
-        # collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
-        # collated['clf']['cands'] = torch.from_numpy(batch_cands)
+        collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
+        collated['clf']['cands'] = torch.from_numpy(batch_cands)
 
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
         collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
@@ -447,6 +319,7 @@ class QCDataset(ANCEDataset):
             neg_pool = self.negatives[doc_idx][neg_mask][:30]
             
             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
+            # neg_pool = np.random.choice(neg_pool, 10, replace=False)
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
             neg_pool = []

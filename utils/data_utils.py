@@ -78,7 +78,11 @@ def create_data(args):
 def load_data(args):
     print(f"Loading {args.embed_type} data")
     
-    XY = np.load(os.path.join(args.data_path, 'trn_X_Y.npy'))
+    # if os.path.exists(os.path.join(args.data_path, 'trn_X_Y.npy')):
+    #     XY = np.load(os.path.join(args.data_path, 'trn_X_Y.npy'))
+    # else:
+    #     XY = du.read_sparse_file(os.path.join(args.data_path, f'trn_X_Y.txt'), dtype=np.float32)
+    #     np.save(os.path.join(args.data_path, 'trn_X_Y.npy'), XY)
     Y_trn = du.read_sparse_file(os.path.join(args.data_path, 'trn_X_Y.txt'))
     Y_tst = du.read_sparse_file(os.path.join(args.data_path, 'tst_X_Y.txt'))
     X_trn, X_tst, X_lbl = {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}
@@ -88,18 +92,14 @@ def load_data(args):
     X_trn['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_attention_mask.npy')))# 'x_train_att.npy')))
     X_tst['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_attention_mask.npy')))# 'x_test_att.npy')))
     X_lbl['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'lbl_attention_mask.npy')))# 'x_lbl_att.npy')))
-    # with open(os.path.join(args.data_path, args.embed_type, 'x_train.pkl'), 'rb') as f:
-    #    X_trn = pkl.load(f)
 
-    # with open(os.path.join(args.data_path, args.embed_type, 'x_test.pkl'), 'rb') as f:
-    #     X_tst = pkl.load(f)
+    if os.path.exists(os.path.join(args.data_path, 'inv_prop.npy')):
+        inv_prop = np.load(os.path.join(args.data_path, 'inv_prop.npy'))
+    else:
+        inv_prop = get_inv_prop(Y_trn, args)
+        np.save(os.path.join(args.data_path, 'inv_prop.npy'), inv_prop)
 
-    # with open(os.path.join(args.data_path, args.embed_type, 'x_lbl.pkl'), 'rb') as f:
-    #     X_lbl = pkl.load(f)
-
-    inv_prop = np.load(os.path.join(args.data_path, 'inv_prop.npy'))
-
-    return X_trn, Y_trn, X_tst, Y_tst, X_lbl, XY, inv_prop
+    return X_trn, Y_trn, X_tst, Y_tst, X_lbl, Y_trn, inv_prop
 
 def load_short_data_raw(args):
     trn_data, trn_labels = [], []
@@ -155,7 +155,7 @@ def load_long_data_raw(args):
     inv_prop = get_inv_prop(trn_labels, args)
     return trn_sents, tst_sents, lbl_data, inv_prop
 
-def get_inv_prop(labels, args):
+def get_inv_prop(Y, args):
     print("Creating inv_prop file")
 
     if not os.path.exists(os.path.join(args.data_path, 'inv_prop.npy')):
@@ -164,16 +164,16 @@ def get_inv_prop(labels, args):
 
         a, b = A[args.dataset], B[args.dataset]
 
-        row_idx, col_idx, val_idx = [], [], []
-        for i in range(len(labels)):
-            l_list = labels[i]
-            for y in l_list:
-                row_idx.append(i)
-                col_idx.append(y)
-                val_idx.append(1)
-        m = max(row_idx) + 1
-        n = args.num_labels
-        Y = sp.csr_matrix((val_idx, (row_idx, col_idx)), shape=(m, n))
+        # row_idx, col_idx, val_idx = [], [], []
+        # for i in range(len(labels)):
+        #     l_list = labels[i]
+        #     for y in l_list:
+        #         row_idx.append(i)
+        #         col_idx.append(y)
+        #         val_idx.append(1)
+        # m = max(row_idx) + 1
+        # n = args.num_labels
+        # Y = sp.csr_matrix((val_idx, (row_idx, col_idx)), shape=(m, n))
 
         num_labels = Y.shape[1]
         num_samples = Y.shape[0]
