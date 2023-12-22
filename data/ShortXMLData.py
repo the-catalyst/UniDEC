@@ -14,7 +14,6 @@ import scipy.sparse as sp
 from sklearn.preprocessing import normalize
 from xclib.utils.graph import normalize_graph
 from eclare_tree import build_tree as EclareTree
-from decaf_tree import build_tree as DecafTree
 from random_walks import PrunedWalk
 from xclib.utils.sparse import retain_topk
 import pickle as pkl
@@ -82,23 +81,17 @@ class DocDataset(Dataset):
         return len(self.docs['input_ids'])
     
     def __getitem__(self, idx):
-        out = {'input_ids': self.docs['input_ids'][idx], 'attention_mask': self.docs['attention_mask'][idx]}
-        return out, idx
+        out = {'input_ids': self.docs['input_ids'][idx], 'attention_mask': self.docs['attention_mask'][idx], 'idx': idx}
+        return out
     
     @classmethod
     def collate_fn(self, batch):
         collated = {}
-        for i, b in enumerate(zip(*batch)):
-            if i == 0:
-                ids, att_mask = [], []
-                for x in b:
-                    ids.append(x['input_ids'].squeeze())
-                    att_mask.append(x['attention_mask'].squeeze())
-                att_mask = pad_sequence(att_mask, batch_first = True, padding_value = 0)
-                ids = pad_sequence(ids, batch_first = True, padding_value = 0)
-                collated['x'] = {'input_ids': ids, 'attention_mask': att_mask}
-            else:
-                collated['indices'] = np.array(b)
+        ids = torch.stack([x['input_ids'] for x in batch])
+        att_mask = torch.stack([x['attention_mask'] for x in batch])
+        collated['docs'] = {'input_ids': ids, 'attention_mask': att_mask}
+        collated['indices'] = np.array([x['idx'] for x in batch])
+        
         return collated
 
 class XMLData(Dataset):
@@ -118,7 +111,10 @@ class XMLData(Dataset):
         collated = {'docs': None, 'clf': {'lbls': None, 'meta_lbls': None}}
         
         for i, b in enumerate(zip(*batch)):
-            if i in [0, 2]:
+            if i == 2 and self.mode == 'test':
+                collated['indices'] = torch.tensor(b)
+
+            elif i in [0, 2]:
                 key = 'docs' if i == 0 else 'lbls'
                 if key not in collated:
                     collated[key] = {}
@@ -199,6 +195,7 @@ class XMLData(Dataset):
         else:
             batch.append({'input_ids': self.X_docs['input_ids'][idx], 'attention_mask': self.X_docs['attention_mask'][idx]})
             batch.append(torch.from_numpy(self.Y_lbls[idx].indices).long())
+            batch.append(idx)
         
         return batch
     
@@ -215,21 +212,21 @@ class ANCEDataset(XMLData):
         self.lbls = lbls
         self.XY = XY
         self.xy_pairs = XY_Pairs
-        self.batch_shape = (params.batch_size, params.seq_len)
         self.bs = params.batch_size
-        self.max_len = params.seq_len
-        self.max_lbl_len = 20
+        self.max_len = self.docs['input_ids'].shape[1]
+        self.max_lbl_len = self.lbls['input_ids'].shape[1]
         if params.ance:
             self.negatives_file = params.model_dir + '/hard_negatives.npy'
             if os.path.exists(self.negatives_file):
                 print("Loading existing hard negatives")
-                self.reload_negatives()
+                self.negatives = np.load(self.negatives_file).astype(np.int32)
         self.num_negs = params.num_negs
         self.num_pos = params.num_pos
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), 0.45)
     
     def __len__(self):
         return self.xy_pairs.shape[0]
+    
     
     def __getitem__(self, idx):
         doc_idx, lbl_idx = self.xy_pairs[idx]
@@ -253,9 +250,7 @@ class ANCEDataset(XMLData):
                 'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
               }
         return out
-    
-    def reload_negatives(self):
-        self.negatives = np.load(self.negatives_file).astype(np.int32)
+
     
     def collate_fn(self, batch):
         batch_size = len(batch)
@@ -279,13 +274,14 @@ class ANCEDataset(XMLData):
 
         collated = {'target': {'lbls': []}, 'clf': {'lbls': []}}
         for i, b in enumerate(batch):
-            doc_ii[i] = b['docs']['input_ids'][:self.max_len]
-            doc_am[i] = b['docs']['attention_mask'][:self.max_len]
+            doc_ii[i] = b['docs']['input_ids'] #[:self.max_len]
+            doc_am[i] = b['docs']['attention_mask'] #[:self.max_len]
             
-            lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'][:, :self.max_lbl_len]
-            lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'][:, :self.max_lbl_len]
+            lbl_ii[num_lbls*i: num_lbls*(i+1)] = b['lbls']['input_ids'] #[:, :self.max_lbl_len]
+            lbl_am[num_lbls*i: num_lbls*(i+1)] = b['lbls']['attention_mask'] #[:, :self.max_lbl_len]
             
             collated['clf']['lbls'].append(torch.tensor(b['target']['pos_lbls']))
+            # collated['clf']['lbls'].append(b['target']['pos_lbls'])
 
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
             target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
@@ -312,14 +308,13 @@ class QCDataset(ANCEDataset):
     def __getitem__(self, idx):
         doc_idx = idx
         labels = self.XY[doc_idx].indices
-        lbl_idxs = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
+        lbl_idxs = np.random.choice(labels, self.num_pos) 
 
         if hasattr(self, 'negatives'):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-            neg_pool = self.negatives[doc_idx][neg_mask][:30]
+            neg_pool = self.negatives[doc_idx][neg_mask]
             
-            neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
-            # neg_pool = np.random.choice(neg_pool, 10, replace=False)
+            neg_lbl_idxs = np.random.choice(neg_pool[:30], self.num_negs, replace=False) 
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
             neg_pool = []

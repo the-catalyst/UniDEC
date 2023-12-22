@@ -13,19 +13,9 @@ class SupConBCE(nn.Module):
     def __init__(self, params, train_dataset):
         super(SupConBCE, self).__init__()
         self.params = params
-        self.stage = params.stage
-        self.dataset = params.dataset
         self.num_labels = params.num_labels
-        self.label_clusters = train_dataset.label_clusters
-        self.meta_scale = params.meta_scale
-        self.shortlist_size = params.shortlist_size
-        self.train_topK = params.train_topK
-        self.test_topK = params.test_topK
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
-        self.cnt_scale = params.cnt_scale
-        self.label_set = np.arange(self.num_labels)
 
-        self.meta_epoch = params.meta_epoch
         self.hidden_dims = params.hidden_dims
         self.contrastive_dims = params.contrastive_dims
         self.loss_fn = nn.BCEWithLogitsLoss()
@@ -60,7 +50,9 @@ class SupConBCE(nn.Module):
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
         nn.init.zeros_(self.cnst_head[0].bias)
         
-        self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.3))
+        self.ext_drop = nn.Dropout(0.1)
+
+        self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.clf_head[0].weight)
         nn.init.zeros_(self.clf_head[0].bias)
         
@@ -101,13 +93,12 @@ class SupConBCE(nn.Module):
         return loss
 
     def forward(self, docs, lbls = None, clf = None, target = None, 
-                epoch = None, lbl_emb_cache = None, inference = 'anns', k = 100):
+                epoch = None, doc_embs = None, inference = 'anns', k = 100):
         
         self.is_training = clf is not None
-
-        doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         
         if self.is_training:
+            doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
             # candidates = target['batch_labels']
             target = target['lbls']
             target_clf = clf['bin_lbls']
@@ -122,7 +113,7 @@ class SupConBCE(nn.Module):
             loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
             loss_cnst = (loss_doc + loss_lbl)/2
             
-            embed_weights = self.ext_classif_embed(candidates)
+            embed_weights = self.ext_drop(self.ext_classif_embed(candidates))
             classif_logits = torch.mm(doc_clf_embs, embed_weights.T)
 
             loss_classif = self.loss_fn(classif_logits, target_clf)

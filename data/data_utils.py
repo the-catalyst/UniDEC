@@ -159,8 +159,8 @@ def get_inv_prop(Y, args):
     print("Creating inv_prop file")
 
     if not os.path.exists(os.path.join(args.data_path, 'inv_prop.npy')):
-        A = {'AmazonTitles-670K': 0.6, 'AmazonTitles-3M': 0.6, 'WikiSeeAlsoTitles-350K': 0.55, 'LF-WikiSeeAlsoTitles-320K': 0.55, 'WikiTitles-500K' : 0.5, 'LF-WikiTitles-500K': 0.55, 'LF-AmazonTitles-1.3M': 0.6}
-        B = {'AmazonTitles-670K': 2.6, 'AmazonTitles-3M': 2.6, 'WikiSeeAlsoTitles-350K': 1.5, 'LF-WikiSeeAlsoTitles-320K': 1.5, 'WikiTitles-500K': 0.4, 'LF-WikiTitles-500K': 0.55, 'LF-AmazonTitles-1.3M': 2.6}
+        A = {'AmazonTitles-670K': 0.6, 'AmazonTitles-3M': 0.6, 'WikiSeeAlsoTitles-350K': 0.55, 'LF-WikiSeeAlso-320K': 0.55, 'WikiTitles-500K' : 0.5, 'LF-WikiTitles-500K': 0.55, 'LF-AmazonTitles-1.3M': 0.6}
+        B = {'AmazonTitles-670K': 2.6, 'AmazonTitles-3M': 2.6, 'WikiSeeAlsoTitles-350K': 1.5, 'LF-WikiSeeAlso-320K': 1.5, 'WikiTitles-500K': 0.4, 'LF-WikiTitles-500K': 0.55, 'LF-AmazonTitles-1.3M': 2.6}
 
         a, b = A[args.dataset], B[args.dataset]
 

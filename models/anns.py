@@ -30,7 +30,6 @@ class FaissMIPSIndex():
         embs = embs.cpu()
         del embs
 
-
 class HNSW(object):
     def __init__(self, M=110, efC=100, efS=1000, num_threads=90, device=0):
         self.M = M

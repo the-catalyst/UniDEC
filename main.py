@@ -1,5 +1,4 @@
 import sys
-sys.path.append('src/utils')
 sys.path.append('src/data')
 sys.path.append('src/models')
 
@@ -88,13 +87,14 @@ def main(params):
         train_dl = DataLoader(dataset = train_dataset, batch_size = params.batch_size, shuffle = True, 
                                 num_workers=4, collate_fn=train_dataset.collate_fn, pin_memory=True, drop_last=True)
     
-    test_dl = DataLoader(dataset = test_dataset, batch_size=params.batch_size, shuffle=False, 
+    # test_dl = DataLoader(dataset = test_dataset, batch_size=4*params.batch_size, shuffle=False, 
+    test_dl = DataLoader(dataset = test_dataset, batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=test_dataset.collate_fn, pin_memory=True)
 
-    label_dl = DataLoader(dataset = DocDataset(x_label), batch_size=params.batch_size, shuffle=False, 
+    label_dl = DataLoader(dataset = DocDataset(x_label), batch_size=8192, shuffle=False, 
                                 num_workers=4, collate_fn=DocDataset.collate_fn, pin_memory=True)
     
-    doc_dl = DataLoader(dataset = DocDataset(x_train), batch_size=params.batch_size, shuffle=False, 
+    doc_dl = DataLoader(dataset = DocDataset(x_train), batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=DocDataset.collate_fn, pin_memory=True)
 
     model = globals()[params.model](params, train_dl.dataset)
@@ -104,6 +104,7 @@ def main(params):
 
 if __name__ == '__main__':
     warnings.filterwarnings("ignore", category=FutureWarning)
+    warnings.filterwarnings("ignore", category=UserWarning)
     # ------------------------ Params -------------------------------------------------------------------------------
     parser = argparse.ArgumentParser()
     
@@ -123,12 +124,11 @@ if __name__ == '__main__':
     parser.add_argument('--embed-type', type=str, default='msmarco-distilbert')
     parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
     parser.add_argument('--cd', dest='contrastive_dims', type=int, default=128, help='contrastive dimension')
-    parser.add_argument('--seq-len', type=int, default=20, help='max sequence length of a document')
 
     parser.add_argument('--topK', type=int, default = 800, help = 'Max clusters to be taken at test time')
     parser.add_argument('--train-topK', type=int, default = 20, help = 'Max clusters to be taken at train time')
     parser.add_argument('--test-topK', type=int, default = 1000, help = 'Max clusters to be taken at test time')
-    parser.add_argument('--shortlist-size', type=int, default = 1000, help = 'Labels to consider for loss')
+    parser.add_argument('--shortlist-size', type=int, default = 30, help = 'ANNS Shortlist Size')
     parser.add_argument('--model', type=str, default='SupConXML') 
     parser.add_argument('--batch-on-labels', action='store_true')
     parser.add_argument('--qc-batch', action='store_true')
@@ -164,10 +164,8 @@ if __name__ == '__main__':
     parser.add_argument('--negs', type=str, choices = ['pool', 'top-k'], default = 'top-k')
     parser.add_argument('--margin', type=float, default = 0.3)
     parser.add_argument('--update-count', type=int, default = 1)
-    parser.add_argument('--reattach-clf', type=int, default = 25)
     parser.add_argument('--stage', type=int, choices = [0, 1], help = '0 - only contrastive, 1 - both', default = 1)
     parser.add_argument('--ance', action = 'store_true')
-    parser.add_argument('--norm-classifier', action = 'store_true')
     params = parser.parse_args()
     main(params)
 
