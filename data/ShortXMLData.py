@@ -103,8 +103,16 @@ class XMLData(Dataset):
         self.freq = np.sum(Y, axis=1).A.squeeze()
 
         if mode == 'test':
-            filter_test = np.loadtxt(os.path.join(params.data_path, 'filter_labels_test.txt'))
-            self.filter_test = torch.from_numpy(filter_test.astype(np.int64)) 
+            filter_test = np.loadtxt(os.path.join(params.data_path, 'filter_labels_test.txt')).astype(np.int64)
+            # self.filter_test = torch.from_numpy(filter_test.astype(np.int64)) 
+            rows, cols = filter_test[:, 0], filter_test[:, 1]
+            data = [1]*filter_test.shape[0]
+            filter_test = sp.csr_matrix((data, (rows, cols)), shape=(self.Y_lbls.shape[0], self.num_labels))
+
+            self.filter_test = {}
+            for i in range(filter_test.shape[0]):
+                if len(filter_test[i].indices):
+                    self.filter_test[i] = torch.from_numpy(filter_test[i].indices)
 
     def collate_fn(self, batch):
         random_pos_indices = None
@@ -219,14 +227,13 @@ class ANCEDataset(XMLData):
             self.negatives_file = params.model_dir + '/hard_negatives.npy'
             if os.path.exists(self.negatives_file):
                 print("Loading existing hard negatives")
-                self.negatives = np.load(self.negatives_file).astype(np.int32)
+                self.reload_negatives()
         self.num_negs = params.num_negs
         self.num_pos = params.num_pos
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), 0.45)
     
     def __len__(self):
         return self.xy_pairs.shape[0]
-    
     
     def __getitem__(self, idx):
         doc_idx, lbl_idx = self.xy_pairs[idx]
@@ -250,7 +257,9 @@ class ANCEDataset(XMLData):
                 'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
               }
         return out
-
+    
+    def reload_negatives(self):
+        self.negatives = np.load(self.negatives_file).astype(np.int32)
     
     def collate_fn(self, batch):
         batch_size = len(batch)
@@ -314,7 +323,7 @@ class QCDataset(ANCEDataset):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
             neg_pool = self.negatives[doc_idx][neg_mask]
             
-            neg_lbl_idxs = np.random.choice(neg_pool[:30], self.num_negs, replace=False) 
+            neg_lbl_idxs = np.random.choice(neg_pool[:10], self.num_negs, replace=False) 
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
             neg_pool = []

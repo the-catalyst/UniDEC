@@ -21,10 +21,15 @@ class SupConXML(nn.Module):
         self.hidden_dims = params.hidden_dims
         self.contrastive_dims = params.contrastive_dims
         self.embed_dim = 768
-        self.temp = nn.Parameter(torch.tensor(20.)) 
+        self.temp = nn.Parameter(torch.tensor(params.temp)) 
         self.init_classifiers(params.sparse)
-    
+
+        print(f"Using temp = {self.temp.item()} for this model training.")
+
         #https://www.sbert.net/examples/applications/computing-embeddings/README.html
+        # if "Wiki" in params.dataset:
+        #     self.bert = SentenceTransformer("msmarco-distilroberta-base-v2")
+        # else:
         self.bert = SentenceTransformer("msmarco-distilbert-base-v4")
         # self.bert = AutoModel.from_pretrained("bert-base-uncased")
         # self.bert = AutoModel.from_pretrained("Luyu/condenser")
@@ -47,7 +52,7 @@ class SupConXML(nn.Module):
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
         nn.init.zeros_(self.cnst_head[0].bias)
 
-        self.ext_drop = nn.Dropout(0.1)
+        self.ext_drop = nn.Dropout(0.3)
 
         self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.clf_head[0].weight)
@@ -97,8 +102,6 @@ class SupConXML(nn.Module):
     def forward(self, docs, lbls = None, clf = None, target = None, 
                 epoch = None, doc_emb_cache = None, inference = 'anns', k = 100, step=100):
         
-        doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
-        # candidates = target['batch_labels']
         target = target['lbls']
         candidates = clf['cands']
         target_clf = clf['bin_lbls']
@@ -107,6 +110,7 @@ class SupConXML(nn.Module):
         pos_lab_idx = target.sum(0).nonzero().squeeze()
         pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
 
+        doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         lbl_embs = self.encode(lbls)
         
         #SupCon - Cosine Similarity - Model outputs
@@ -122,4 +126,4 @@ class SupConXML(nn.Module):
         loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
         loss_clf = (loss_dot_doc + loss_dot_lbl)/2
         
-        return loss_clf, loss_cnst, candidates, dot_sim.sigmoid(), (lf, df)
+        return loss_cnst, cos_sim.sigmoid(), loss_clf, candidates, dot_sim.sigmoid(), (lf, df)

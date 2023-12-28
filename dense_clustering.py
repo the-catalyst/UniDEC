@@ -60,13 +60,14 @@ def cluster_labels(labels, clusters, num_nodes, splitter):
 @timeit
 def cluster_dense_embs(embs, device='cpu', tree_depth = 9):
     print(f'device: {device}')
-#     if(embs.shape[0] >= 50000000):
-#         print(f"Num embeddings: {embs.shape[0]} - Using HalfTensor")
-#         clusters = cluster_labels(torch.Tensor.half(embs).to(device), [torch.arange(embs.shape[0])], 2**(tree_depth-1), b_kmeans_dense)
-#     else:
-#        clusters = cluster_labels(torch.FloatTensor(embs).to(device), [torch.arange(embs.shape[0])], 2**(tree_depth-1), b_kmeans_dense)
+
+    if(embs.shape[0] >= 1000000):
+        print(f"Num embeddings: {embs.shape[0]} - Using HalfTensor")
+        clusters = cluster_labels(torch.Tensor.half(embs), [torch.arange(embs.shape[0])], 2**(tree_depth), b_kmeans_dense)
+    else:
+       clusters = cluster_labels(embs, [torch.arange(embs.shape[0])], 2**(tree_depth), b_kmeans_dense)
     
-    clusters = cluster_labels(embs.to(device), [torch.arange(embs.shape[0])], 2**(tree_depth), b_kmeans_dense)
+    # clusters = cluster_labels(embs.to(device), [torch.arange(embs.shape[0])], 2**(tree_depth), b_kmeans_dense)
     
     clustering_mat = csr_matrix((np.ones(sum([len(c) for c in clusters])), 
                                      torch.cat(clusters).cpu().numpy(),

@@ -14,6 +14,7 @@ import scipy.sparse as sp
 from data_utils import *
 from ShortXMLData import *
 import Runner
+from SupConDR import SupConDR
 from SupConXML import SupConXML
 from SupConBCE import SupConBCE
 import transformers
@@ -68,6 +69,7 @@ def main(params):
             # Only create a new one if you are not loading a model
             print("Creating new training order")
             embs = torch.rand(trn_xy.shape[0], 64).to(DEVICE)
+            # embs = torch.from_numpy(np.load(params.model_dir + '/doc_embs.npy')) #.to(DEVICE)
             cluster_mat = cluster_dense_embs(embs, device=DEVICE, tree_depth=int(math.log(trn_xy.shape[0]/params.batch_size, 2)))
             embs = embs.detach().cpu().numpy()
             del embs
@@ -121,7 +123,7 @@ if __name__ == '__main__':
     parser.add_argument('--meta-ep', dest='meta_epoch', type=int, default=10, help='Number of epochs for classic detach training')
     parser.add_argument('--meta-scale', type=int, default=2, help='Scaling factor for meta loss')
 
-    parser.add_argument('--embed-type', type=str, default='msmarco-distilbert')
+    parser.add_argument('--embed-type', type=str, default='distilbert')
     parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
     parser.add_argument('--cd', dest='contrastive_dims', type=int, default=128, help='contrastive dimension')
 
@@ -159,6 +161,7 @@ if __name__ == '__main__':
     parser.add_argument('--walk-len', type=int, default=400)
     parser.add_argument('--graph-topk', type=int, default=10)
 
+    parser.add_argument('--temp', type=float, default = 20.)
     parser.add_argument('--num-pos', type=int, default = 2)
     parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--negs', type=str, choices = ['pool', 'top-k'], default = 'top-k')

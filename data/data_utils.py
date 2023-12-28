@@ -78,13 +78,15 @@ def create_data(args):
 def load_data(args):
     print(f"Loading {args.embed_type} data")
     
-    # if os.path.exists(os.path.join(args.data_path, 'trn_X_Y.npy')):
-    #     XY = np.load(os.path.join(args.data_path, 'trn_X_Y.npy'))
-    # else:
-    #     XY = du.read_sparse_file(os.path.join(args.data_path, f'trn_X_Y.txt'), dtype=np.float32)
-    #     np.save(os.path.join(args.data_path, 'trn_X_Y.npy'), XY)
-    Y_trn = du.read_sparse_file(os.path.join(args.data_path, 'trn_X_Y.txt'))
-    Y_tst = du.read_sparse_file(os.path.join(args.data_path, 'tst_X_Y.txt'))
+    if os.path.exists(os.path.join(args.data_path, 'trn_X_Y.npz')):
+        Y_trn = sp.load_npz(os.path.join(args.data_path, 'trn_X_Y.npz'))
+        Y_tst = sp.load_npz(os.path.join(args.data_path, 'tst_X_Y.npz'))
+    else:
+        Y_trn = du.read_sparse_file(os.path.join(args.data_path, 'trn_X_Y.txt'))
+        Y_tst = du.read_sparse_file(os.path.join(args.data_path, 'tst_X_Y.txt'))
+        sp.save_npz(os.path.join(args.data_path, 'trn_X_Y.npz'), Y_trn)
+        sp.save_npz(os.path.join(args.data_path, 'tst_X_Y.npz'), Y_tst)
+    
     X_trn, X_tst, X_lbl = {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}
     X_trn['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_input_ids.npy')))# 'x_train_ids.npy')))
     X_tst['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_input_ids.npy')))# 'x_test_ids.npy')))
