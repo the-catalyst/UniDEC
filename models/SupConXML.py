@@ -100,7 +100,7 @@ class SupConXML(nn.Module):
         return loss
 
     def forward(self, docs, lbls = None, clf = None, target = None, 
-                epoch = None, doc_emb_cache = None, inference = 'anns', k = 100, step=100):
+                inference = 'anns', k = 100, step=100):
         
         target = target['lbls']
         candidates = clf['cands']

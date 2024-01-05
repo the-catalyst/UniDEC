@@ -1,5 +1,4 @@
 import sys
-sys.path.append('src/utils')
 sys.path.append('src/data')
 
 import os
@@ -34,6 +33,7 @@ class MySampler(Sampler[int]):
 
     def __len__(self) -> int:
         return len(self.data_source)
+
 
 class BatchSampler(Sampler[List[int]]):
     def __init__(self, sampler: Union[Sampler[int], Iterable[int]], batch_size: str, drop_last: bool) -> None:
@@ -93,6 +93,7 @@ class DocDataset(Dataset):
         collated['indices'] = np.array([x['idx'] for x in batch])
         
         return collated
+
 
 class XMLData(Dataset):
     def __init__(self, X_docs, X_lbls, Y, params, mode = 'train'):
@@ -213,6 +214,7 @@ class XMLData(Dataset):
         else:
             return len(self.X_docs['input_ids'])
 
+
 class ANCEDataset(XMLData):
     def __init__(self, docs, lbls, XY, XY_Pairs, params, mode = 'train'):
         super().__init__(docs, lbls, XY, params, mode)
@@ -231,6 +233,7 @@ class ANCEDataset(XMLData):
         self.num_negs = params.num_negs
         self.num_pos = params.num_pos
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), 0.45)
+        self.max_batch_size = params.max_batch_size
     
     def __len__(self):
         return self.xy_pairs.shape[0]
@@ -295,21 +298,40 @@ class ANCEDataset(XMLData):
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
             target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
-        max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
+        target_cnst = torch.from_numpy(target_cnst) 
 
-        collated['target']['lbls'] = torch.from_numpy(target_cnst) 
-        collated['target']['batch_labels'] = torch.from_numpy(batch_labels) 
+        lbl_freq = target_cnst.sum(0)
+        pos_lbls = lbl_freq.nonzero(as_tuple=True)[0]
+        hard_negs = torch.where(lbl_freq == 0.)[0]
+
+        if target_cnst.shape[1] > self.max_batch_size:
+            offset = target_cnst.shape[1] - self.max_batch_size
+            rand_hard_negs = torch.randperm(hard_negs.shape[0])[:-offset]
+            hard_negs = hard_negs[rand_hard_negs]
+
+        candidates = torch.cat((pos_lbls, hard_negs))
+        lbl_ii, lbl_am = lbl_ii[unq_labels][candidates], lbl_am[unq_labels][candidates]
+
+        # collated['target']['lbls'] = torch.from_numpy(target_cnst) 
+        collated['target']['num_pos_labs'] = len(pos_lbls) 
+        collated['target']['target_cnst'] = target_cnst[:, candidates]
+        collated['target']['batch_labels'] = torch.from_numpy(batch_labels)[candidates]
         collated['clf']['bin_lbls'] = torch.from_numpy(target_clf)
         collated['clf']['cands'] = torch.from_numpy(batch_cands)
 
+        max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
+
         collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
-        collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
+        # collated['lbls'] = {'input_ids': lbl_ii[unq_labels, :max_lbl], 'attention_mask': lbl_am[unq_labels, :max_lbl]}
+        collated['lbls'] = {'input_ids': lbl_ii[:, :max_lbl], 'attention_mask': lbl_am[:, :max_lbl]}
 
         return collated
+
 
 class QCDataset(ANCEDataset):
     def __init__(self, docs, lbls, XY, params, mode = 'train'):
         super().__init__(docs, lbls, XY, None, params, mode)
+        self.neg_pool_size = params.num_negs * params.cl_update
     
     def __len__(self):
         return self.XY.shape[0]
@@ -321,9 +343,9 @@ class QCDataset(ANCEDataset):
 
         if hasattr(self, 'negatives'):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-            neg_pool = self.negatives[doc_idx][neg_mask]
+            neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
             
-            neg_lbl_idxs = np.random.choice(neg_pool[:10], self.num_negs, replace=False) 
+            neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) 
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
             neg_pool = []
@@ -335,6 +357,7 @@ class QCDataset(ANCEDataset):
                 'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} 
               }
         return out
+
 
 # class ShortXMLDataOld(Dataset):
 #     def __init__(self, X, y, params, use_clusters, mode='train'):
