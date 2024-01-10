@@ -52,7 +52,7 @@ class SupConXML(nn.Module):
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
         nn.init.zeros_(self.cnst_head[0].bias)
 
-        self.ext_drop = nn.Dropout(0.3)
+        self.ext_drop = nn.Dropout(0.1)
 
         self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.clf_head[0].weight)
@@ -74,13 +74,13 @@ class SupConXML(nn.Module):
         
         return cnst_emb
 
-    def get_dataset_embeddings(self, dataloader, is_doc=False):
+    def get_dataset_embeddings(self, dataloader, is_doc=False, tqdm_disable=False):
         cnst_embeddings = torch.zeros((len(dataloader.dataset), self.contrastive_dims)).float().cuda()
         if is_doc:
             clf_embeddings = torch.zeros((len(dataloader.dataset), self.hidden_dims)).float().cuda()
         self.bert.eval()
         with torch.no_grad():
-            for batch in tqdm(dataloader):
+            for batch in tqdm(dataloader, disable=tqdm_disable):
                 x = {k: v.cuda() for k, v in batch['docs'].items()}
                 if is_doc:
                     cnst_emb, clf_emb = self.encode(x, True)
@@ -99,15 +99,13 @@ class SupConXML(nn.Module):
         loss = - (soft_logits/target.sum(dim=-1)).mean()
         return loss
 
-    def forward(self, docs, lbls = None, clf = None, target = None, 
-                inference = 'anns', k = 100, step=100):
+    def forward(self, docs, lbls = None, target = None, inference = 'anns', k = 100, step=100):
         
-        target = target['lbls']
-        candidates = clf['cands']
-        target_clf = clf['bin_lbls']
+        target_cnst = target['target_cnst']
+        candidates = target['clf_cands']
+        target_clf = target['target_clf']
+        num_pos_labs = target['num_pos_labs']
 
-        lf, df = torch.mean(torch.sum(target, axis=1)), lbls['input_ids'].shape[0]
-        pos_lab_idx = target.sum(0).nonzero().squeeze()
         pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
 
         doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
@@ -115,15 +113,17 @@ class SupConXML(nn.Module):
         
         #SupCon - Cosine Similarity - Model outputs
         cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-        loss_doc = self.compute_supcon_loss(cos_sim, target)
-        loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
-        loss_cnst = (loss_doc + loss_lbl)/2
+        loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
+        loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
+        # loss_cnst = (loss_doc + loss_lbl)/2
+        loss_cnst = 0.7*loss_doc + 0.3*loss_lbl
 
         #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
         lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
         dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
         loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
         loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
-        loss_clf = (loss_dot_doc + loss_dot_lbl)/2
+        # loss_clf = (loss_dot_doc + loss_dot_lbl)/2
+        loss_clf = 0.7*loss_dot_doc + 0.3*loss_dot_lbl
         
-        return loss_cnst, cos_sim.sigmoid(), loss_clf, candidates, dot_sim.sigmoid(), (lf, df)
+        return loss_cnst, cos_sim.sigmoid(), loss_clf, candidates, dot_sim.sigmoid()

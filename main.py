@@ -1,26 +1,25 @@
 import sys
 sys.path.append('src/data')
 sys.path.append('src/models')
-
-import torch
-import torch.multiprocessing
-torch.multiprocessing.set_sharing_strategy('file_system')
-from torch.utils.data import DataLoader
-import numpy as np
 import os
-import argparse
+import math
+import torch
 import random
+import argparse
+import numpy as np
 import scipy.sparse as sp
+from torch.utils.data import DataLoader
+from accelerate import Accelerator, DistributedDataParallelKwargs
+
 from data_utils import *
 from XMLDataset import *
 import Runner
 from SupConDR import SupConDR
 from SupConXML import SupConXML
 from SupConBCE import SupConBCE
-import transformers
 from dense_clustering import cluster_dense_embs
-from accelerate import Accelerator, DistributedDataParallelKwargs
-import math
+import torch.multiprocessing
+torch.multiprocessing.set_sharing_strategy('file_system')
 
 
 def seed_everything(seed=29):
@@ -32,6 +31,7 @@ def seed_everything(seed=29):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.enabled = False
     torch.backends.cudnn.benchmark = False
+
 
 def main(params):
 
@@ -111,6 +111,7 @@ def main(params):
     runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, train_order, train_bs, cluster_mat, params)
     runner.train(model, params) 
 
+
 if __name__ == '__main__':
     warnings.filterwarnings("ignore", category=FutureWarning)
     warnings.filterwarnings("ignore", category=UserWarning)
@@ -123,7 +124,7 @@ if __name__ == '__main__':
     parser.add_argument('--lm', dest='load_model', type=str, default="", help='model to load')
     parser.add_argument('--test', action='store_true', help='Testing mode or training mode')
     
-    parser.add_argument('--mb', dest='batch_size', type=int, default=512, help='Size of minibatch, changing might result in latent layer variance overflow')
+    parser.add_argument('--mb', dest='batch_size', type=int, default=1024, help='Size of minibatch, changing might result in latent layer variance overflow')
     parser.add_argument('--lr', dest='lr', type=float, default=1e-4, help='Learning Rate')
     parser.add_argument('--ep', dest='num_epochs', type=int, default=150, help='Number of epochs for training')
     parser.add_argument('--eval-step', type=int, default=5, help='Evaluate after this many epochs')
@@ -167,7 +168,6 @@ if __name__ == '__main__':
     parser.add_argument('--temp', type=float, default = 20.)
     parser.add_argument('--num-pos', type=int, default = 2)
     parser.add_argument('--num-negs', type=int, default = 6)
-    parser.add_argument('--update-count', type=int, default = 1)
     parser.add_argument('--ance', action = 'store_true')
     params = parser.parse_args()
     main(params)

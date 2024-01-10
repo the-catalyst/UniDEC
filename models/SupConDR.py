@@ -66,33 +66,15 @@ class SupConDR(nn.Module):
             return cnst_embeddings, None    
         return cnst_embeddings 
 
-    def compute_supcon_loss(self, cos_sim, target):
+    def compute_supcon_loss(self, cos_sim, target, is_lab=False):
         exp_sim = F.log_softmax(cos_sim, dim=-1) 
         soft_logits = (target * exp_sim).sum(dim=-1) 
         # loss = - soft_logits.mean()
         loss = - (soft_logits/target.sum(dim=-1)).mean()
         return loss
 
-    def forward(self, docs, lbls = None, clf = None, target = None, 
-                inference = 'anns', k = 100, step=100):
-
-        # target = target['lbls']
-
-        # lbl_freq = target.sum(0)
-        # pos_lab_idx = lbl_freq.nonzero().squeeze()    
-
-        # # print(docs['input_ids'].shape, lbls['input_ids'].shape)
-        # doc_embs = self.encode(docs)        
-        # lbl_embs = self.encode(lbls)
+    def forward(self, docs, lbls = None, target = None, inference = 'anns', k = 100, step=100):
         
-        # #SupCon - Cosine Similarity - Model outputs
-        # cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-        # loss_doc = self.compute_supcon_loss(cos_sim, target)
-        # loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lab_idx], target.T[pos_lab_idx])
-        # # loss_cnst = (loss_doc + loss_lbl)/2
-        
-        # return loss_doc, cos_sim.sigmoid(), loss_lbl, None, None, (lf, df)
-
         num_pos_labs = target['num_pos_labs']
         target = target['target_cnst']
 
@@ -100,10 +82,8 @@ class SupConDR(nn.Module):
         doc_embs = self.encode(docs)        
         lbl_embs = self.encode(lbls)
         
-        #SupCon - Cosine Similarity - Model outputs
         cos_sim = (doc_embs @ lbl_embs.T)*self.temp
         loss_doc = self.compute_supcon_loss(cos_sim, target)
         loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target.T[:num_pos_labs])
-        # loss_cnst = (loss_doc + loss_lbl)/2
         
         return loss_doc, cos_sim.sigmoid(), loss_lbl, None, None
