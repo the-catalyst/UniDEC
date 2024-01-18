@@ -214,14 +214,12 @@ class XMLData(Dataset):
         else:
             return len(self.X_docs['input_ids'])
 
-
-class ANCEDataset(XMLData):
-    def __init__(self, docs, lbls, XY, XY_Pairs, params, mode = 'train'):
+class QCDataset(XMLData):
+    def __init__(self, docs, lbls, XY, params, mode = 'train'):
         super().__init__(docs, lbls, XY, params, mode)
         self.docs = docs
         self.lbls = lbls
         self.XY = XY
-        self.xy_pairs = XY_Pairs
         self.bs = params.batch_size
         self.max_len = self.docs['input_ids'].shape[1]
         self.max_lbl_len = self.lbls['input_ids'].shape[1]
@@ -234,32 +232,35 @@ class ANCEDataset(XMLData):
         self.num_pos = params.num_pos
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), -0.5)
         self.max_batch_size = params.max_batch_size
+        self.neg_pool_size = (params.num_negs * params.cl_update)
         self.with_clf = params.encoder == "SupConXML"
     
     def __len__(self):
-        return self.xy_pairs.shape[0]
+        return self.XY.shape[0]
     
     def __getitem__(self, idx):
-        doc_idx, lbl_idx = self.xy_pairs[idx]
+        doc_idx = idx
         labels = self.XY[doc_idx].indices
-        sel_kwds = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
-        lbl_2_idx = sel_kwds[0] if sel_kwds[0] != lbl_idx else sel_kwds[1]
+        lbl_idxs = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
 
-        lbl_idxs = np.array([lbl_idx, lbl_2_idx])
         if hasattr(self, 'negatives'):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-            neg_pool = self.negatives[doc_idx][neg_mask]
+            neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
             
-            neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
+            neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool])) 
             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
+        else:
+            neg_pool = []
+            neg_lbl_idxs = []
 
         out = {
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
+                'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} 
               }
         return out
     
+
     def reload_negatives(self):
         self.negatives = np.load(self.negatives_file).astype(np.int32)
     
@@ -326,33 +327,26 @@ class ANCEDataset(XMLData):
 
         return collated
 
-
-class QCDataset(ANCEDataset):
-    def __init__(self, docs, lbls, XY, params, mode = 'train'):
-        super().__init__(docs, lbls, XY, None, params, mode)
-        self.neg_pool_size = params.num_negs * params.cl_update
+#     def __len__(self):
+#         return self.xy_pairs.shape[0]
     
-    def __len__(self):
-        return self.XY.shape[0]
-    
-    def __getitem__(self, idx):
-        doc_idx = idx
-        labels = self.XY[doc_idx].indices
-        lbl_idxs = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
+#     def __getitem__(self, idx):
+#         doc_idx, lbl_idx = self.xy_pairs[idx]
+#         labels = self.XY[doc_idx].indices
+#         sel_kwds = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
+#         lbl_2_idx = sel_kwds[0] if sel_kwds[0] != lbl_idx else sel_kwds[1]
 
-        if hasattr(self, 'negatives'):
-            neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-            neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
+#         lbl_idxs = np.array([lbl_idx, lbl_2_idx])
+#         if hasattr(self, 'negatives'):
+#             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
+#             neg_pool = self.negatives[doc_idx][neg_mask]
             
-            neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool])) 
-            lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
-        else:
-            neg_pool = []
-            neg_lbl_idxs = []
+#             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
+#             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
 
-        out = {
-                'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
-                'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} 
-              }
-        return out
+#         out = {
+#                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
+#                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
+#                 'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
+#               }
+#         return out

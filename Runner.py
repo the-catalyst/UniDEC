@@ -25,6 +25,7 @@ class Runner:
         self.accelerator = accelerator
         self.num_train, self.num_test = len(self.train_dl.dataset), len(self.test_dl.dataset)
         self.top_k = top_k
+        self.dataset = params.dataset
         self.DEVICE = torch.cuda.current_device()
         self.inv_prop = torch.from_numpy(inv_prop.astype(np.float64))
         self.model_dir = params.model_dir
@@ -42,6 +43,7 @@ class Runner:
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
         self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
+        print(f"{params.model_dir}.log")
 
         self.tree_depth = int(math.log(self.num_train/params.batch_size, 2))
         
@@ -188,14 +190,14 @@ class Runner:
         # print("Loading train doc embeddings")
         # doc_embs = torch.from_numpy(np.load(self.model_dir + '/doc_embs.npy')).to(self.DEVICE)
 
-        if params.ance and init >= params.cl_start:
-            doc_embs = self.create_hard_negatives(model.module, init, doc_embs)
-            del model.module.anns.anns
+        # if params.ance and init >= params.cl_start:
+        #     doc_embs = self.create_hard_negatives(model.module, init, doc_embs)
+        #     del model.module.anns.anns
 
-        if self.qc_batch:
-            self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
+        # if self.qc_batch:
+        #     self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
 
-        del doc_embs
+        # del doc_embs
 
         return init
 
@@ -237,13 +239,18 @@ class Runner:
 
             if epoch == params.cl_start:
                 self.accelerator.save_state(params.model_dir + f'/model_{params.cl_start}.pth')
-                self.train_dl.dataset.num_pos = 1
+                if self.dataset == "LF-AmazonTitles-1.3M":
+                    print("Updating number of sampled positive to 1.")
+                    self.train_dl.dataset.num_pos = 1
             
             if (epoch - 5) % params.eval_step == 0:
                 self.evaluate(model.module, params, epoch)
             
-                if self.ance and epoch >= params.cl_start:
-                    doc_embs = self.create_hard_negatives(model.module, epoch)                
+                if self.ance and epoch >= params.cl_start and (epoch - params.cl_start) % params.cl_update == 0:
+                    doc_embs = self.create_hard_negatives(model.module, epoch)
+                else:
+                    doc_embs = None 
+                
                 del model.module.anns.anns
                 self.update_clustered_batches(model.module, epoch, params.model_dir, params.cl_start, params.cl_update, doc_embs)                
                 del doc_embs            

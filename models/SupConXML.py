@@ -27,9 +27,6 @@ class SupConXML(nn.Module):
         print(f"Using temp = {self.temp.item()} for this model training.")
 
         #https://www.sbert.net/examples/applications/computing-embeddings/README.html
-        # if "Wiki" in params.dataset:
-        #     self.bert = SentenceTransformer("msmarco-distilroberta-base-v2")
-        # else:
         self.bert = SentenceTransformer("msmarco-distilbert-base-v4")
         # self.bert = AutoModel.from_pretrained("bert-base-uncased")
         # self.bert = AutoModel.from_pretrained("Luyu/condenser")
@@ -52,7 +49,9 @@ class SupConXML(nn.Module):
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
         nn.init.zeros_(self.cnst_head[0].bias)
 
-        self.ext_drop = nn.Dropout(0.1)
+        ext_drop = {"LF-WikiSeeAlso-320K": 0.2, "LF-Amazon-131K": 0.1, "LF-AmazonTitles-131K": 0.1, "LF-AmazonTitles-1.3M": 0.1}
+
+        self.ext_drop = nn.Dropout(ext_drop[self.dataset])
 
         self.clf_head = nn.Sequential(nn.Linear(self.embed_dim, self.hidden_dims), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.clf_head[0].weight)
@@ -93,7 +92,7 @@ class SupConXML(nn.Module):
             return cnst_embeddings, clf_embeddings
         return cnst_embeddings 
 
-    def compute_supcon_loss(self, cos_sim, target):
+    def compute_supcon_loss(self, cos_sim, target, is_clf=False):
         exp_sim = F.log_softmax(cos_sim, dim=-1) 
         soft_logits = (target * exp_sim).sum(dim=-1) 
         loss = - (soft_logits/target.sum(dim=-1)).mean()
@@ -108,22 +107,24 @@ class SupConXML(nn.Module):
 
         pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
 
+        # print(docs['input_ids'].shape, lbls['input_ids'].shape)
+
         doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         lbl_embs = self.encode(lbls)
-        
+
         #SupCon - Cosine Similarity - Model outputs
         cos_sim = (doc_embs @ lbl_embs.T)*self.temp
         loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
         loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
-        # loss_cnst = (loss_doc + loss_lbl)/2
-        loss_cnst = 0.7*loss_doc + 0.3*loss_lbl
+        loss_cnst = (loss_doc + loss_lbl)/2
+        # loss_cnst = 0.7*loss_doc + 0.3*loss_lbl
 
         #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
         lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
         dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
         loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
         loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
-        # loss_clf = (loss_dot_doc + loss_dot_lbl)/2
-        loss_clf = 0.7*loss_dot_doc + 0.3*loss_dot_lbl
+        loss_clf = (loss_dot_doc + loss_dot_lbl)/2
+        # loss_clf = 0.7*loss_dot_doc + 0.3*loss_dot_lbl
         
         return loss_cnst, cos_sim.sigmoid(), loss_clf, candidates, dot_sim.sigmoid()

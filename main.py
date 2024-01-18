@@ -134,9 +134,6 @@ if __name__ == '__main__':
     parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
     parser.add_argument('--cd', dest='contrastive_dims', type=int, default=128, help='contrastive dimension')
 
-    parser.add_argument('--topK', type=int, default = 800, help = 'Max clusters to be taken at test time')
-    parser.add_argument('--train-topK', type=int, default = 20, help = 'Max clusters to be taken at train time')
-    parser.add_argument('--test-topK', type=int, default = 1000, help = 'Max clusters to be taken at test time')
     parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
     parser.add_argument('--encoder', type=str, default='SupConXML') 
     parser.add_argument('--batch-on-labels', action='store_true')

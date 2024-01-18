@@ -69,7 +69,6 @@ class SupConDR(nn.Module):
     def compute_supcon_loss(self, cos_sim, target, is_lab=False):
         exp_sim = F.log_softmax(cos_sim, dim=-1) 
         soft_logits = (target * exp_sim).sum(dim=-1) 
-        # loss = - soft_logits.mean()
         loss = - (soft_logits/target.sum(dim=-1)).mean()
         return loss
 
