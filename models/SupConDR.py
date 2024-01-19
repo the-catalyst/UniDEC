@@ -1,29 +1,28 @@
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 import pdb
+import torch
+import numpy as np
 from tqdm import tqdm
-import scipy.sparse as sp
-from transformers import DistilBertModel, AutoModel
+import torch.nn as nn
+import torch.distributed as dist
 from anns import FaissMIPSIndex
+import torch.nn.functional as F
+from transformers import AutoModel
 from sentence_transformers import SentenceTransformer
 
 class SupConDR(nn.Module):
     def __init__(self, params, train_dataset):
         super(SupConDR, self).__init__()
-        self.params = params
+        self.embed_dim = 768
         self.dataset = params.dataset
+        self.num_proc = params.num_proc
         self.num_labels = params.num_labels
         self.shortlist_size = params.shortlist_size
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
-        self.max_batch_size = 4500
 
         self.hidden_dims = params.hidden_dims
         self.contrastive_dims = params.contrastive_dims
-        self.embed_dim = 768
         self.temp = nn.Parameter(torch.tensor(params.temp)) 
-        self.init_classifiers(params.sparse)
+        self.init_classifiers()
 
         print(f"Using temp = {self.temp.item()} for this model training.")
 
@@ -43,7 +42,7 @@ class SupConDR(nn.Module):
             {'params': [*self.cnst_head[0].parameters()], 'weight_decay': wd, 'lr': lr*2},
         ]
 
-    def init_classifiers(self, sparse):
+    def init_classifiers(self):
         self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh(), nn.Dropout(0.1))
         nn.init.xavier_uniform_(self.cnst_head[0].weight)
         nn.init.zeros_(self.cnst_head[0].bias)
@@ -62,6 +61,10 @@ class SupConDR(nn.Module):
                 cnst_emb = self.encode(x)
                 cnst_embeddings[batch["indices"]] = cnst_emb.detach()
         self.bert.train()
+
+        if self.num_proc > 1:
+            dist.all_reduce(cnst_embeddings, op=dist.ReduceOp.SUM)
+
         if is_doc:
             return cnst_embeddings, None    
         return cnst_embeddings 

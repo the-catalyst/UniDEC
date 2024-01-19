@@ -41,6 +41,7 @@ def main(params):
 
     seed_everything(params.seed)
     accelerator.print(f"Initialized seed to {params.seed}")
+    params.num_proc = accelerator.num_processes
 
     params.model_dir = os.path.join(os.getcwd(), 'models', params.encoder, params.dataset, params.version)
     if not os.path.exists(params.model_dir):
@@ -48,6 +49,7 @@ def main(params):
     accelerator.print(f'Saving Model to: {params.model_dir}')
 
     params.data_path = os.path.join(params.data_dir, params.dataset)
+    accelerator.print(f"Loading {params.pre_trained_model} data")
     x_train, trn_xy, x_test, tst_xy, x_label, trn_xy_pairs, inv_prop = create_data(params) if params.create_data else load_data(params)
     params.num_labels = trn_xy.shape[1]
 
@@ -130,7 +132,7 @@ if __name__ == '__main__':
     parser.add_argument('--eval-step', type=int, default=5, help='Evaluate after this many epochs')
     parser.add_argument('--max-batch-size', type=int, default=4500, help='Learning Rate')
 
-    parser.add_argument('--embed-type', type=str, default='distilbert')
+    parser.add_argument('--pre-trained-model', type=str, default='distilbert')
     parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
     parser.add_argument('--cd', dest='contrastive_dims', type=int, default=128, help='contrastive dimension')
 

@@ -52,18 +52,18 @@ def create_data(args):
     # with Pool(cpu_count() - 1) as p:
     #     X_tst = process_map(encode, tst_sents, max_workers=cpu_count()-1, chunksize=100)
 
-    os.makedirs(os.path.join(args.data_path, args.embed_type), exist_ok = True)
+    os.makedirs(os.path.join(args.data_path, args.pre_trained_model), exist_ok = True)
     for key in list(X_trn.keys()):
         X_trn[key] = np.stack(X_trn[key])
         X_tst[key] = np.stack(X_tst[key])
         X_lbl[key] = np.stack(X_lbl[key])
     
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_train_ids.npy'), X_trn['input_ids'])
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_train_att.npy'), X_trn['attention_mask'])
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_test_ids.npy'), X_tst['input_ids'])
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_test_att.npy'), X_tst['attention_mask'])
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_lbl_ids.npy'), X_lbl['input_ids'])
-    np.save(os.path.join(args.data_path, args.embed_type, 'x_lbl_att.npy'), X_lbl['attention_mask'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_train_ids.npy'), X_trn['input_ids'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_train_att.npy'), X_trn['attention_mask'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_test_ids.npy'), X_tst['input_ids'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_test_att.npy'), X_tst['attention_mask'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_lbl_ids.npy'), X_lbl['input_ids'])
+    np.save(os.path.join(args.data_path, args.pre_trained_model, 'x_lbl_att.npy'), X_lbl['attention_mask'])
     
     for key in list(X_trn.keys()):
         X_trn[key] = torch.from_numpy(X_trn[key])
@@ -76,8 +76,6 @@ def create_data(args):
     return X_trn, Y_trn, X_tst, Y_tst, X_lbl, inv_prop
 
 def load_data(args):
-    print(f"Loading {args.embed_type} data")
-    
     if os.path.exists(os.path.join(args.data_path, 'trn_X_Y.npz')):
         Y_trn = sp.load_npz(os.path.join(args.data_path, 'trn_X_Y.npz'))
         Y_tst = sp.load_npz(os.path.join(args.data_path, 'tst_X_Y.npz'))
@@ -88,12 +86,12 @@ def load_data(args):
         sp.save_npz(os.path.join(args.data_path, 'tst_X_Y.npz'), Y_tst)
     
     X_trn, X_tst, X_lbl = {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}, {'input_ids': None, 'attention_mask': None}
-    X_trn['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_input_ids.npy')))# 'x_train_ids.npy')))
-    X_tst['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_input_ids.npy')))# 'x_test_ids.npy')))
-    X_lbl['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'lbl_input_ids.npy')))# 'x_lbl_ids.npy')))
-    X_trn['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'trn_doc_attention_mask.npy')))# 'x_train_att.npy')))
-    X_tst['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'tst_doc_attention_mask.npy')))# 'x_test_att.npy')))
-    X_lbl['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.embed_type, 'lbl_attention_mask.npy')))# 'x_lbl_att.npy')))
+    X_trn['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'trn_doc_input_ids.npy')))
+    X_tst['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'tst_doc_input_ids.npy')))
+    X_lbl['input_ids'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'lbl_input_ids.npy')))
+    X_trn['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'trn_doc_attention_mask.npy')))
+    X_tst['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'tst_doc_attention_mask.npy')))
+    X_lbl['attention_mask'] = torch.from_numpy(np.load(os.path.join(args.data_path, args.pre_trained_model, 'lbl_attention_mask.npy')))
 
     if os.path.exists(os.path.join(args.data_path, 'inv_prop.npy')):
         inv_prop = np.load(os.path.join(args.data_path, 'inv_prop.npy'))
