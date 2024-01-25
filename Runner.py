@@ -17,7 +17,7 @@ from dense_clustering import cluster_dense_embs
 from accelerate.logging import get_logger
 
 class Runner:
-    def __init__(self, dataloaders, accelerator, inv_prop, train_order, train_bs, cluster_mat, params, top_k=5):
+    def __init__(self, dataloaders, accelerator, inv_prop, query_clustering, params, top_k=5):
         self.train_dl = dataloaders[0]
         self.test_dl = dataloaders[1]
         self.label_dl = dataloaders[2]
@@ -31,21 +31,19 @@ class Runner:
         self.inv_prop = torch.from_numpy(inv_prop.astype(np.float64))
         self.model_dir = params.model_dir
         self.shortlist_size = params.shortlist_size
-        self.qc_batch = train_order is not None
-        if self.qc_batch:
-            self.train_order = train_order
-            self.train_bs = train_bs
-            self.cluster_mat = cluster_mat
+        self.train_order = query_clustering[0]
+        self.train_bs = query_clustering[1]
+        self.cluster_mat = query_clustering[2]
         if hasattr(self.test_dl.dataset, 'filter_test'):
             self.filter_test = self.test_dl.dataset.filter_test
         self.loss_lambda = params.loss_lambda
-        self.ance = params.ance
+        self.hard_min_negs = params.num_negs > 0
         self.latest_anns_ep = 0
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
         self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
         print(f"{params.model_dir}.log")
-
+    
         self.tree_depth = int(math.log(self.num_train/params.batch_size, 2))
         
 
@@ -120,18 +118,23 @@ class Runner:
         self.dot_score = torch.zeros(self.top_k, dtype=torch.int32)
 
         model.train()
-        lf, df = 0., 0.
+        lf, df, clf = 0., 0., 0.
+        loss_cnst, loss_clf = torch.tensor([0.]), torch.tensor([0.])
 
         pbar = tqdm(self.train_dl, desc=f"Epoch {epoch}", disable=not self.accelerator.is_main_process)
         for step, batch in enumerate(pbar):
             self.optimizer.zero_grad()
 
-            target = batch['target']['target_cnst']
+            target = batch['target']
 
-            lf += torch.mean(torch.sum(target, axis=1))
-            df += target.shape[1]
+            lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
+            df += target['target_cnst'].shape[1]
+            # clf += target['clf_cands'].shape[0]
 
-            loss_cnst, probs_cos, loss_clf, candidates, probs_dot = model(**batch, step=step)
+            # pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'CLF': target['clf_cands'].shape[0]})
+            pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
+
+            loss_cnst, probs_cos, loss_clf, probs_dot = model(**batch, step=step)
             
             if self.loss_lambda != -1:
                 loss_cnst = loss_cnst * self.loss_lambda
@@ -145,34 +148,24 @@ class Runner:
             self.optimizer.step()
             self.scheduler.step()
             
-            pbar.set_postfix({'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
+            # pbar.set_postfix({'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
             if probs_cos is not None:
                 preds_cos = torch.topk(probs_cos, self.top_k)[1]
-                preds_cos = batch['target']['cnst_labels'][preds_cos].detach().cpu()
-                self.predict(preds_cos, batch['target']['lbls'], self.cos_score)
+                preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
+                self.predict(preds_cos, target['lbls'], self.cos_score)
 
             if probs_dot is not None:
                 preds_dot = torch.topk(probs_dot, self.top_k)[1]
-                preds_dot = candidates[preds_dot].detach().cpu()
-                self.predict(preds_dot, batch['target']['lbls'], self.dot_score)
-
-        if self.num_proc > 1:
-            df = torch.tensor(df).to(self.DEVICE)
-            self.cos_score = self.cos_score.to(self.DEVICE)
-            self.dot_score = self.dot_score.to(self.DEVICE)
-            dist.all_reduce(train_loss_cnst, op=dist.ReduceOp.AVG)
-            dist.all_reduce(train_loss_clf, op=dist.ReduceOp.AVG)
-            dist.all_reduce(lf, op=dist.ReduceOp.AVG)
-            dist.all_reduce(df, op=dist.ReduceOp.AVG)
-            dist.all_reduce(self.cos_score, op=dist.ReduceOp.SUM)
-            dist.all_reduce(self.dot_score, op=dist.ReduceOp.SUM)
+                preds_dot = target['cnst_labels'][preds_dot].detach().cpu()
+                # preds_dot = target['clf_cands'][preds_dot].detach().cpu()
+                self.predict(preds_dot, target['lbls'], self.dot_score)
 
         train_loss_clf /= self.num_train_dl
         train_loss_cnst /= self.num_train_dl
 
         self.accelerator.print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
-        self.accelerator.print(f'Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}')
+        self.accelerator.print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Batch: {(clf//self.num_train_dl)}')
         self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
 
         prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
@@ -193,6 +186,10 @@ class Runner:
         self.accelerator.load_state(model_path)
         init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
 
+        if self.dataset == "LF-AmazonTitles-1.3M" and init >= params.cl_start:
+            self.accelerator.print("Updating number of sampled positive to 2.")
+            self.train_dl.dataset.num_pos = 2
+
         if params.test:
             self.evaluate(model.module, params, init)
 
@@ -203,14 +200,13 @@ class Runner:
         # print("Loading train doc embeddings")
         # doc_embs = torch.from_numpy(np.load(self.model_dir + '/doc_embs.npy')).to(self.DEVICE)
 
-        # if params.ance and init >= params.cl_start:
-        #     doc_embs = self.create_hard_negatives(model.module, init, doc_embs)
-        #     # del model.module.anns.anns
+        if params.rebatch:
+            if self.hard_min_negs and init >= params.cl_start:
+                doc_embs = self.create_hard_negatives(model.module, init, doc_embs)
 
-        # if self.qc_batch:
-        #     self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
+            self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
 
-        # del doc_embs
+            del doc_embs
 
         return init
 
@@ -238,10 +234,12 @@ class Runner:
         
         self.test_dl, self.doc_dl, self.label_dl, self.scheduler = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl, self.scheduler)
 
+        cl_start, cl_update = params.cl_start, params.cl_update
+
         if len(params.load_model):
             init = self.initialize_model(model, params, self.steps_per_epoch)
 
-        elif params.test:
+        if params.test:
             self.evaluate(model.module, params)
             return
 
@@ -252,25 +250,25 @@ class Runner:
 
             self.accelerator.save_state(params.model_dir + f'/model_latest.pth')
 
-            if epoch == params.cl_start:
-                self.accelerator.save_state(params.model_dir + f'/model_{params.cl_start}.pth')
+            if epoch == cl_start:
+                self.accelerator.save_state(params.model_dir + f'/model_{cl_start}.pth')
                 if self.dataset == "LF-AmazonTitles-1.3M":
-                    print("Updating number of sampled positive to 1.")
-                    self.train_dl.dataset.num_pos = 1
+                    self.accelerator.print("Updating number of sampled positive to 2.")
+                    self.train_dl.dataset.num_pos = 2
             
-            if (epoch - 5) % params.eval_step == 0:
+            if (epoch - cl_start) % params.eval_step == 0:
                 self.evaluate(model.module, params, epoch)
 
-                if self.ance and epoch >= params.cl_start and (epoch - params.cl_start) % params.cl_update == 0:
+                if self.hard_min_negs and epoch >= cl_start and (epoch - cl_start) % cl_update == 0:
                     doc_embs = self.create_hard_negatives(model.module, epoch)
                 else:
                     doc_embs = None 
                 
                 # del model.module.anns.anns
-                self.update_clustered_batches(model.module, epoch, params.model_dir, params.cl_start, params.cl_update, doc_embs)                
+                self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update, doc_embs)                
                 del doc_embs            
             else:
-                self.update_clustered_batches(model.module, epoch, params.model_dir, params.cl_start, params.cl_update)
+                self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update)
 
 
     def evaluate(self, model, params, epoch):    
@@ -356,3 +354,14 @@ class Runner:
         
 # Ref: https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
     
+            # if self.num_proc > 1:
+        #     df = torch.tensor(df).to(self.DEVICE)
+        #     self.cos_score = self.cos_score.to(self.DEVICE)
+        #     self.dot_score = self.dot_score.to(self.DEVICE)
+        #     dist.all_reduce(train_loss_cnst, op=dist.ReduceOp.AVG)
+        #     dist.all_reduce(train_loss_clf, op=dist.ReduceOp.AVG)
+        #     dist.all_reduce(lf, op=dist.ReduceOp.AVG)
+        #     dist.all_reduce(df, op=dist.ReduceOp.AVG)
+        #     dist.all_reduce(self.cos_score, op=dist.ReduceOp.SUM)
+        #     dist.all_reduce(self.dot_score, op=dist.ReduceOp.SUM)
+

@@ -223,7 +223,7 @@ class QCDataset(XMLData):
         self.bs = params.batch_size
         self.max_len = self.docs['input_ids'].shape[1]
         self.max_lbl_len = self.lbls['input_ids'].shape[1]
-        if params.ance:
+        if params.num_negs > 0:
             self.negatives_file = params.model_dir + '/hard_negatives.npy'
             if os.path.exists(self.negatives_file):
                 print("Loading existing hard negatives")
@@ -273,16 +273,21 @@ class QCDataset(XMLData):
         lbl_ii = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
         lbl_am = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
 
-        if self.with_clf:
-            batch_cands = np.array([y for x in batch for y in (x['target']['pos_lbls'] + x['target']['neg_lbls'])]).flatten()
-            _, unq_cands = np.unique(batch_cands, return_index = True)
-            batch_cands = batch_cands[unq_cands]
-            target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
+        lbl_ii = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
+        lbl_am = torch.zeros(num_lbls*batch_size, self.max_lbl_len, dtype = torch.int32)
         
         batch_labels = np.array([x['target']['batch_lbls'] for x in batch]).flatten()
         _, unq_labels = np.unique(batch_labels, return_index = True)
         batch_labels = batch_labels[unq_labels]
         target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
+
+        if self.with_clf:
+            extra_positives = np.array([y for x in batch for y in x['target']['pos_lbls']]).flatten()
+            # extra_positives = np.array([y for x in batch for y in np.random.choice(x['target']['pos_lbls'], 6)]).flatten()
+            batch_cands = np.concatenate((batch_labels, extra_positives))
+            _, unq_cands = np.unique(batch_cands, return_index = True)
+            batch_cands = batch_cands[unq_cands]
+            target_clf = np.zeros((batch_size, len(batch_cands)), dtype=np.float32)
 
         collated = {'target': {'lbls': []}}
         for i, b in enumerate(batch):

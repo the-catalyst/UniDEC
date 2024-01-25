@@ -41,7 +41,8 @@ class SupConXML(nn.Module):
             {'params': [p for n, p in [*self.bert.named_parameters()] if not any(nd in n for nd in no_decay)], 'weight_decay': wd, 'lr': lr},
             {'params': [p for n, p in [*self.bert.named_parameters()] if any(nd in n for nd in no_decay)], 'weight_decay': 0.0, 'lr': lr},
             {'params': [*self.cnst_head[0].parameters()] + [*self.clf_head[0].parameters()], 'weight_decay': wd, 'lr': lr*2},
-            {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': lr*10}
+            # {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': lr*10}
+            {'params': [*self.ext_classif_embed.parameters()], 'weight_decay': wd, 'lr': 1e-3}
         ]
 
     def init_classifiers(self):
@@ -107,14 +108,34 @@ class SupConXML(nn.Module):
 
     def forward(self, docs, lbls = None, target = None, inference = 'anns', k = 100, step=100):
         
+        # target_cnst = target['target_cnst']
+        # target_clf = target['target_clf']
+        # num_pos_labs = target['num_pos_labs']
+        # pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
+
+        # # print(docs['input_ids'].shape, lbls['input_ids'].shape)
+
+        # doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
+        # lbl_embs = self.encode(lbls)
+
+        # #SupCon - Cosine Similarity - Model outputs
+        # cos_sim = (doc_embs @ lbl_embs.T)*self.temp
+        # loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
+        # loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
+        # loss_cnst = (loss_doc + loss_lbl)/2
+
+        # #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
+        # lbl_clf_embs = self.ext_drop(self.ext_classif_embed(target['clf_cands']))
+        # dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
+        # loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
+        # loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
+        # loss_clf = (loss_dot_doc + loss_dot_lbl)/2
+        
+        # return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid()
+
         target_cnst = target['target_cnst']
-        candidates = target['clf_cands']
-        target_clf = target['target_clf']
+        candidates = target['cnst_labels']
         num_pos_labs = target['num_pos_labs']
-
-        pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
-
-        # print(docs['input_ids'].shape, lbls['input_ids'].shape)
 
         doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
         lbl_embs = self.encode(lbls)
@@ -124,14 +145,12 @@ class SupConXML(nn.Module):
         loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
         loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
         loss_cnst = (loss_doc + loss_lbl)/2
-        # loss_cnst = 0.7*loss_doc + 0.3*loss_lbl
 
         #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
         lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
         dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
-        loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
-        loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
+        loss_dot_doc = self.compute_supcon_loss(dot_sim, target_cnst)
+        loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
         loss_clf = (loss_dot_doc + loss_dot_lbl)/2
-        # loss_clf = 0.7*loss_dot_doc + 0.3*loss_dot_lbl
         
-        return loss_cnst, cos_sim.sigmoid(), loss_clf, candidates, dot_sim.sigmoid()
+        return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid()

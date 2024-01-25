@@ -55,49 +55,42 @@ def main(params):
 
     test_dataset = XMLData(x_test, x_label, tst_xy, params, mode='test')
 
-    if params.qc_batch:
-        train_dataset = QCDataset(x_train, x_label, trn_xy, params)
-        train_order_fname = f"{params.model_dir}/train_order.dat"
-        train_bs_fname = f"{params.model_dir}/train_batch_size.dat"
+    train_dataset = QCDataset(x_train, x_label, trn_xy, params)
+    train_order_fname = f"{params.model_dir}/train_order.dat"
+    train_bs_fname = f"{params.model_dir}/train_batch_size.dat"
 
-        if accelerator.is_main_process:
-            if os.path.exists(train_order_fname) and len(params.load_model) != 0:
-                # If loading model, then it is either to continue training or do inference. Regardless, load the previous train_order
-                accelerator.print("Loading existing training order")
-                train_order = np.memmap(train_order_fname, dtype=np.int32, mode='r+', shape=(len(train_dataset),))
-                train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='r+')
-                try:
-                    cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
-                except:
-                    cluster_mat = None
-            
-            else:
-                # Only create a new one if you are not loading a model
-                accelerator.print("Creating new training order")
-                embs = torch.rand(trn_xy.shape[0], 64).to(DEVICE)
-                # embs = torch.from_numpy(np.load(params.model_dir + '/doc_embs.npy')) #.to(DEVICE)
-                cluster_mat = cluster_dense_embs(embs, device=DEVICE, tree_depth=int(math.log(trn_xy.shape[0]/params.batch_size, 2)))
-                embs = embs.detach().cpu().numpy()
-                del embs
-                cmat = cluster_mat[np.random.permutation(cluster_mat.shape[0])]
-                batch_size = [batch.nnz for batch in cmat]  
-                train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='w+', shape=(len(batch_size),))
-                train_bs[:] = batch_size
-                train_order = np.memmap(train_order_fname, dtype=np.int32, mode='w+', shape=(len(train_dataset),))
-                train_order[:] = cmat.indices
+    if accelerator.is_main_process:
+        if os.path.exists(train_order_fname) and len(params.load_model) != 0:
+            # If loading model, then it is either to continue training or do inference. Regardless, load the previous train_order
+            accelerator.print("Loading existing training order")
+            train_order = np.memmap(train_order_fname, dtype=np.int32, mode='r+', shape=(len(train_dataset),))
+            train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='r+')
+            try:
+                cluster_mat = sp.load_npz(f"{params.model_dir}/cluster_mat.npz")
+            except:
+                cluster_mat = None
+        
         else:
-            train_order, train_bs, cluster_mat = None, None, None
-
-        accelerator.wait_for_everyone()
-
-        train_dl = DataLoader(dataset = train_dataset, num_workers=4, collate_fn=train_dataset.collate_fn, pin_memory=True, 
-                                    batch_sampler=BatchSampler(MySampler(train_dataset, train_order_fname), train_bs_fname, False))
-
+            # Only create a new one if you are not loading a model
+            accelerator.print("Creating new training order")
+            embs = torch.rand(trn_xy.shape[0], 64).to(DEVICE)
+            # embs = torch.from_numpy(np.load(params.model_dir + '/doc_embs.npy')) #.to(DEVICE)
+            cluster_mat = cluster_dense_embs(embs, device=DEVICE, tree_depth=int(math.log(trn_xy.shape[0]/params.batch_size, 2)))
+            embs = embs.detach().cpu().numpy()
+            del embs
+            cmat = cluster_mat[np.random.permutation(cluster_mat.shape[0])]
+            batch_size = [batch.nnz for batch in cmat]  
+            train_bs = np.memmap(train_bs_fname, dtype=np.int32, mode='w+', shape=(len(batch_size),))
+            train_bs[:] = batch_size
+            train_order = np.memmap(train_order_fname, dtype=np.int32, mode='w+', shape=(len(train_dataset),))
+            train_order[:] = cmat.indices
     else:
-        train_dataset = ANCEDataset(x_train, x_label, trn_xy, trn_xy_pairs, params)
         train_order, train_bs, cluster_mat = None, None, None
-        train_dl = DataLoader(dataset = train_dataset, batch_size = params.batch_size, shuffle = True, 
-                                num_workers=4, collate_fn=train_dataset.collate_fn, pin_memory=True, drop_last=True)
+
+    accelerator.wait_for_everyone()
+
+    train_dl = DataLoader(dataset = train_dataset, num_workers=4, collate_fn=train_dataset.collate_fn, pin_memory=True, 
+                                batch_sampler=BatchSampler(MySampler(train_dataset, train_order_fname), train_bs_fname, False))
 
     test_dl = DataLoader(dataset = test_dataset, batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=test_dataset.collate_fn, pin_memory=True)
@@ -110,7 +103,7 @@ def main(params):
 
     model = globals()[params.encoder](params, train_dl.dataset)
 
-    runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, train_order, train_bs, cluster_mat, params)
+    runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, [train_order, train_bs, cluster_mat], params)
     runner.train(model, params) 
 
 
@@ -125,49 +118,32 @@ if __name__ == '__main__':
     parser.add_argument('--version', type=str, default='', help='model name')
     parser.add_argument('--lm', dest='load_model', type=str, default="", help='model to load')
     parser.add_argument('--test', action='store_true', help='Testing mode or training mode')
-    
-    parser.add_argument('--mb', dest='batch_size', type=int, default=1024, help='Size of minibatch, changing might result in latent layer variance overflow')
+    parser.add_argument('--seed', type=int, default=29)
+
+    parser.add_argument('--encoder', type=str, default='SupConXML') 
+    parser.add_argument('--pre-trained-model', type=str, default='distilbert')
+    parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
+    parser.add_argument('--cd', dest='contrastive_dims', type=int, default=384, help='contrastive dimension')
+    parser.add_argument('--loss-lambda', type=float, default=0.5)
+    parser.add_argument('--bs', dest='batch_size', type=int, default=1024, help='Size of minibatch, changing might result in latent layer variance overflow')
     parser.add_argument('--lr', dest='lr', type=float, default=1e-4, help='Learning Rate')
     parser.add_argument('--ep', dest='num_epochs', type=int, default=150, help='Number of epochs for training')
     parser.add_argument('--eval-step', type=int, default=5, help='Evaluate after this many epochs')
-    parser.add_argument('--max-batch-size', type=int, default=4500, help='Learning Rate')
+    parser.add_argument('--temp', type=float, default = 18.)
 
-    parser.add_argument('--pre-trained-model', type=str, default='distilbert')
-    parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
-    parser.add_argument('--cd', dest='contrastive_dims', type=int, default=128, help='contrastive dimension')
-
-    parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
-    parser.add_argument('--encoder', type=str, default='SupConXML') 
-    parser.add_argument('--batch-on-labels', action='store_true')
-    parser.add_argument('--qc-batch', action='store_true')
-        
-    parser.add_argument('--embedding-dim', type=int, default=300)
-    parser.add_argument('--loss-lambda', type=float, default=0.5)
     parser.add_argument('--create-data', action='store_true', help='Create Data or load data')
-    parser.add_argument('--seed', type=int, default=29)
-    parser.add_argument('--sparse', action='store_true', help='Make embedding layers sparse')
+    parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
+    parser.add_argument('--batch-on-labels', action='store_true')
 
     #In-batch Clustering params
+    parser.add_argument('--num-pos', type=int, default = 4)
+    parser.add_argument('--num-negs', type=int, default = 6)
+    parser.add_argument('--rebatch', action = 'store_true')
+    parser.add_argument('--max-batch-size', type=int, default=4500, help='Learning Rate')
+
     parser.add_argument('--cl-start', type=int, default=5, help='Epoch to start using in-batch clustering')
     parser.add_argument('--cl-update', type=int, default=5, help='Num epochs between in-batch reclustering')
 
-    #Parabel Cluster params
-    parser.add_argument('--cluster-name', default='label_clusters.pkl')
-    parser.add_argument('--b-factors', default=[16], type=int, nargs='+')
-    parser.add_argument('--cluster-method', default='AugParabel')
-    parser.add_argument('--verbose-lbs', type=int, default=500)
-
-    #Graph params
-    parser.add_argument('--graph-name', default='graph_sanity.npz')
-    parser.add_argument('--prune-max-dist', type=float, default=1.0)
-    parser.add_argument('--p-reset', type=float, default=0.8)
-    parser.add_argument('--walk-len', type=int, default=400)
-    parser.add_argument('--graph-topk', type=int, default=10)
-
-    parser.add_argument('--temp', type=float, default = 20.)
-    parser.add_argument('--num-pos', type=int, default = 2)
-    parser.add_argument('--num-negs', type=int, default = 6)
-    parser.add_argument('--ance', action = 'store_true')
     params = parser.parse_args()
     main(params)
 
