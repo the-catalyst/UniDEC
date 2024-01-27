@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from transformers import AutoModel
 from sentence_transformers import SentenceTransformer
 
+
 class SupConXML(nn.Module):
     def __init__(self, params, train_dataset):
         super(SupConXML, self).__init__()
@@ -16,6 +17,7 @@ class SupConXML(nn.Module):
         self.dataset = params.dataset
         self.num_proc = params.num_proc
         self.num_labels = params.num_labels
+        self.add_all_pos = params.add_all_pos
         self.shortlist_size = params.shortlist_size
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
 
@@ -108,49 +110,38 @@ class SupConXML(nn.Module):
 
     def forward(self, docs, lbls = None, target = None, inference = 'anns', k = 100, step=100):
         
-        # target_cnst = target['target_cnst']
-        # target_clf = target['target_clf']
-        # num_pos_labs = target['num_pos_labs']
-        # pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
+            target_cnst = target['target_cnst']
+            num_pos_labs = target['num_pos_labs']
 
-        # # print(docs['input_ids'].shape, lbls['input_ids'].shape)
+            if self.add_all_pos:
+                target_clf = target['target_clf']
+                candidates = target['clf_cands']
+                pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
+            else:    
+                candidates = target['cnst_labels']
 
-        # doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
-        # lbl_embs = self.encode(lbls)
+            # print(docs['input_ids'].shape, lbls['input_ids'].shape)
 
-        # #SupCon - Cosine Similarity - Model outputs
-        # cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-        # loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
-        # loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
-        # loss_cnst = (loss_doc + loss_lbl)/2
+            doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
+            lbl_embs = self.encode(lbls)
 
-        # #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
-        # lbl_clf_embs = self.ext_drop(self.ext_classif_embed(target['clf_cands']))
-        # dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
-        # loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
-        # loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
-        # loss_clf = (loss_dot_doc + loss_dot_lbl)/2
-        
-        # return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid()
+            #SupCon - Cosine Similarity - Model outputs
+            cos_sim = (doc_embs @ lbl_embs.T)*self.temp
+            loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
+            loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
+            loss_cnst = (loss_doc + loss_lbl)/2
 
-        target_cnst = target['target_cnst']
-        candidates = target['cnst_labels']
-        num_pos_labs = target['num_pos_labs']
+            #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
+            lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
+            dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
 
-        doc_embs, doc_clf_embs = self.encode(docs, is_doc = True)
-        lbl_embs = self.encode(lbls)
+            if self.add_all_pos:
+                loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
+                loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
+            else:
+                loss_dot_doc = self.compute_supcon_loss(dot_sim, target_cnst)
+                loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
 
-        #SupCon - Cosine Similarity - Model outputs
-        cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-        loss_doc = self.compute_supcon_loss(cos_sim, target_cnst)
-        loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
-        loss_cnst = (loss_doc + loss_lbl)/2
-
-        #SupCon - Dot Product - Doc Model Outputs vs Label Free Weights
-        lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
-        dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
-        loss_dot_doc = self.compute_supcon_loss(dot_sim, target_cnst)
-        loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[:num_pos_labs], target_cnst.T[:num_pos_labs])
-        loss_clf = (loss_dot_doc + loss_dot_lbl)/2
-        
-        return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid()
+            loss_clf = (loss_dot_doc + loss_dot_lbl)/2
+            
+            return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid(), candidates

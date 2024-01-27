@@ -39,6 +39,7 @@ class Runner:
         self.loss_lambda = params.loss_lambda
         self.hard_min_negs = params.num_negs > 0
         self.latest_anns_ep = 0
+        self.add_all_pos = params.add_all_pos
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
         self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
@@ -129,12 +130,13 @@ class Runner:
 
             lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
             df += target['target_cnst'].shape[1]
-            # clf += target['clf_cands'].shape[0]
+            if self.add_all_pos:
+                clf += torch.mean(torch.sum(target['target_clf'], axis=1))
 
             # pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'CLF': target['clf_cands'].shape[0]})
             pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
-            loss_cnst, probs_cos, loss_clf, probs_dot = model(**batch, step=step)
+            loss_cnst, probs_cos, loss_clf, probs_dot, candidates = model(**batch, step=step)
             
             if self.loss_lambda != -1:
                 loss_cnst = loss_cnst * self.loss_lambda
@@ -157,15 +159,14 @@ class Runner:
 
             if probs_dot is not None:
                 preds_dot = torch.topk(probs_dot, self.top_k)[1]
-                preds_dot = target['cnst_labels'][preds_dot].detach().cpu()
-                # preds_dot = target['clf_cands'][preds_dot].detach().cpu()
+                preds_dot = candidates[preds_dot].detach().cpu()
                 self.predict(preds_dot, target['lbls'], self.dot_score)
 
         train_loss_clf /= self.num_train_dl
         train_loss_cnst /= self.num_train_dl
 
         self.accelerator.print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
-        self.accelerator.print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Batch: {(clf//self.num_train_dl)}')
+        self.accelerator.print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Doc: {(clf//self.num_train_dl)}')
         self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
 
         prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
@@ -186,9 +187,9 @@ class Runner:
         self.accelerator.load_state(model_path)
         init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
 
-        if self.dataset == "LF-AmazonTitles-1.3M" and init >= params.cl_start:
-            self.accelerator.print("Updating number of sampled positive to 2.")
-            self.train_dl.dataset.num_pos = 2
+        # if self.dataset == "LF-AmazonTitles-1.3M" and init >= params.cl_start:
+            # self.accelerator.print("Updating number of sampled positive to 2.")
+            # self.train_dl.dataset.num_pos = 2
 
         if params.test:
             self.evaluate(model.module, params, init)
@@ -252,9 +253,9 @@ class Runner:
 
             if epoch == cl_start:
                 self.accelerator.save_state(params.model_dir + f'/model_{cl_start}.pth')
-                if self.dataset == "LF-AmazonTitles-1.3M":
-                    self.accelerator.print("Updating number of sampled positive to 2.")
-                    self.train_dl.dataset.num_pos = 2
+                # if self.dataset == "LF-AmazonTitles-1.3M":
+                #     self.accelerator.print("Updating number of sampled positive to 2.")
+                #     self.train_dl.dataset.num_pos = 2
             
             if (epoch - cl_start) % params.eval_step == 0:
                 self.evaluate(model.module, params, epoch)

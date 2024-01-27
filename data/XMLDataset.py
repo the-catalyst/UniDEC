@@ -233,7 +233,8 @@ class QCDataset(XMLData):
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), -0.5)
         self.max_batch_size = params.max_batch_size
         self.neg_pool_size = (params.num_negs * params.cl_update)
-        self.with_clf = params.encoder == "SupConXML"
+        # self.with_clf = params.encoder == "SupConXML"
+        self.add_all_pos = params.add_all_pos
     
     def __len__(self):
         return self.XY.shape[0]
@@ -281,7 +282,7 @@ class QCDataset(XMLData):
         batch_labels = batch_labels[unq_labels]
         target_cnst = np.zeros((batch_size, len(batch_labels)), dtype=np.float32)
 
-        if self.with_clf:
+        if self.add_all_pos:
             extra_positives = np.array([y for x in batch for y in x['target']['pos_lbls']]).flatten()
             # extra_positives = np.array([y for x in batch for y in np.random.choice(x['target']['pos_lbls'], 6)]).flatten()
             batch_cands = np.concatenate((batch_labels, extra_positives))
@@ -300,7 +301,7 @@ class QCDataset(XMLData):
             collated['target']['lbls'].append(torch.tensor(b['target']['pos_lbls']))
 
             target_cnst[i] = np.isin(batch_labels, b['target']['pos_lbls']).astype(np.float32)
-            if self.with_clf:
+            if self.add_all_pos:
                 target_clf[i] = np.isin(batch_cands, b['target']['pos_lbls']).astype(np.float32)
 
         target_cnst = torch.from_numpy(target_cnst) 
@@ -321,7 +322,7 @@ class QCDataset(XMLData):
         collated['target']['target_cnst'] = target_cnst[:, candidates]
         collated['target']['cnst_labels'] = torch.from_numpy(batch_labels)[candidates]
         
-        if self.with_clf:
+        if self.add_all_pos:
             collated['target']['target_clf'] = torch.from_numpy(target_clf)
             collated['target']['clf_cands'] = torch.from_numpy(batch_cands)
 

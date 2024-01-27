@@ -139,6 +139,7 @@ if __name__ == '__main__':
     parser.add_argument('--num-pos', type=int, default = 4)
     parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--rebatch', action = 'store_true')
+    parser.add_argument('--add-all-pos', action = 'store_true')
     parser.add_argument('--max-batch-size', type=int, default=4500, help='Learning Rate')
 
     parser.add_argument('--cl-start', type=int, default=5, help='Epoch to start using in-batch clustering')

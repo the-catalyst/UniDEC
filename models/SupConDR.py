@@ -88,4 +88,4 @@ class SupConDR(nn.Module):
         loss_doc = self.compute_supcon_loss(cos_sim, target)
         loss_lbl = self.compute_supcon_loss(cos_sim.T[:num_pos_labs], target.T[:num_pos_labs])
         
-        return loss_doc, cos_sim.sigmoid(), loss_lbl, None
+        return loss_doc, cos_sim.sigmoid(), loss_lbl, None, None
