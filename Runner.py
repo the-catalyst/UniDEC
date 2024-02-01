@@ -152,6 +152,9 @@ class Runner:
             
             # pbar.set_postfix({'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
+            if probs_cos.shape[1] < self.top_k:
+                continue
+
             if probs_cos is not None:
                 preds_cos = torch.topk(probs_cos, self.top_k)[1]
                 preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
@@ -240,8 +243,8 @@ class Runner:
         if len(params.load_model):
             init = self.initialize_model(model, params, self.steps_per_epoch)
 
-        if params.test:
-            self.evaluate(model.module, params)
+        if params.score_fusion:
+            self.evaluate_decision_treeself.evaluate(model.module, params)
             return
 
         doc_embs = None
@@ -270,6 +273,36 @@ class Runner:
                 del doc_embs            
             else:
                 self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update)
+
+    def evaluate_decision_tree(self, model, params):    
+        
+        torch.cuda.empty_cache()
+
+        self.accelerator.print("Creating Train Document Embeddings")
+        train_enc_embs, train_clf_embs = model.get_dataset_embeddings(self.doc_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
+
+        ##Get Encoder Label Embeddings
+        lbl_enc_embs = model.get_dataset_embeddings(self.label_dl, tqdm_disable = not self.accelerator.is_main_process)
+
+        lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
+
+        model.anns.build_index(lbl_clf_embs)
+        clf_cands, clf_probs = model.anns.search(train_clf_embs.float(), k=100)
+
+        torch.cuda.empty_cache()
+
+        model.anns.build_index(lbl_enc_embs)
+        enc_cands, enc_probs = model.anns.search(train_clf_embs.float(), k=200)
+
+        breakpoint()
+        
+        self.accelerator.print("Creating Test Document Embeddings")
+        test_enc_embs, test_clf_embs = model.get_dataset_embeddings(self.test_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
+        
+
+        self.latest_anns_ep = epoch
+        
+        self.accelerator.wait_for_everyone()
 
 
     def evaluate(self, model, params, epoch):    
@@ -326,14 +359,14 @@ class Runner:
                 den += np.cumsum(match)
 
 
-    def test(self, model, doc_cache_embs, params, epoch=0, inference = 'anns', label_cache = None):
+    def test(self, model, doc_cache_embs, params, epoch=0, inference = 'ANNS'):
         model.eval()
         with torch.no_grad():
             self.extreme_count = torch.zeros(self.top_k, dtype=torch.int32)
             self.num = torch.zeros(self.top_k)
             self.den = torch.zeros(self.top_k)
 
-            candidates, probs = model.anns.search(doc_cache_embs.float(), k=100)
+            candidates, probs = model.anns.search(doc_cache_embs.float(), k=100)   
             candidates, probs = candidates.detach().cpu(), probs.detach().cpu()
 
             if hasattr(self, 'filter_test'): # Filtering LF test labels

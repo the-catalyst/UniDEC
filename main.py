@@ -131,6 +131,8 @@ if __name__ == '__main__':
     parser.add_argument('--eval-step', type=int, default=5, help='Evaluate after this many epochs')
     parser.add_argument('--temp', type=float, default = 18.)
 
+    parser.add_argument('--score-fusion', action='store_true')
+    parser.add_argument('--pal', action='store_true')
     parser.add_argument('--create-data', action='store_true', help='Create Data or load data')
     parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
     parser.add_argument('--batch-on-labels', action='store_true')

@@ -75,7 +75,7 @@ class SupConDR(nn.Module):
         loss = - (soft_logits/target.sum(dim=-1)).mean()
         return loss
 
-    def forward(self, docs, lbls = None, target = None, inference = 'anns', k = 100, step=100):
+    def forward(self, docs, lbls = None, target = None, step=100):
         
         num_pos_labs = target['num_pos_labs']
         target = target['target_cnst']
