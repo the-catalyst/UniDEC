@@ -102,28 +102,36 @@ class SupConXML(nn.Module):
         
         return cnst_embeddings 
 
-    # def compute_supcon_loss(self, cos_sim, target, is_clf=False):
-    #     exp_sim = torch.exp(cos_sim)
-    #     target_sum = target.sum(-1)
-    #     target_mask_pos = target/target_sum[..., None]
-    #     target_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
-    #     exp_sim_p = (exp_sim*target_mask).sum(-1)
-
-    #     probs = exp_sim/exp_sim_p[..., None]
-    #     log_probs = torch.log(probs)
-
-    #     soft_logits = (target * log_probs).sum(dim=-1) 
-    #     loss = - (soft_logits/target_sum).mean()
-    #     return loss
-
     def compute_supcon_loss(self, cos_sim, target, is_clf=False):
-        exp_sim = F.log_softmax(cos_sim, dim=-1) 
-        soft_logits = (target * exp_sim).sum(dim=-1) 
+
         if self.pal:
-            loss = - (soft_logits).mean()
+            exp_sim = torch.exp(cos_sim)
+            target_sum = target.sum(-1)
+            target_mask_pos = target/target_sum[..., None]
+            target_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
+            exp_sim_p = (exp_sim*target_mask).sum(-1)
+
+            probs = exp_sim/exp_sim_p[..., None]
+            log_probs = torch.log(probs)
+
+            soft_logits = (target * log_probs).sum(dim=-1) 
+            loss = - (soft_logits/target_sum).mean()
+
         else:
+            exp_sim = F.log_softmax(cos_sim, dim=-1) 
+            soft_logits = (target * exp_sim).sum(dim=-1)             
             loss = - (soft_logits/target.sum(dim=-1)).mean()
+        
         return loss
+
+    # def compute_supcon_loss(self, cos_sim, target, is_clf=False):
+    #     exp_sim = F.log_softmax(cos_sim, dim=-1) 
+    #     soft_logits = (target * exp_sim).sum(dim=-1) 
+    #     if self.pal:
+    #         loss = - (soft_logits).mean()
+    #     else:
+    #         loss = - (soft_logits/target.sum(dim=-1)).mean()
+    #     return loss
 
     def forward(self, docs, lbls = None, target = None, step=100):
         

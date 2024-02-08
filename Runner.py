@@ -40,6 +40,8 @@ class Runner:
         self.hard_min_negs = params.num_negs > 0
         self.latest_anns_ep = 0
         self.add_all_pos = params.add_all_pos
+        self.update_pos = params.update_pos
+        self.max_batch_size = params.max_batch_size
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
         self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
@@ -128,6 +130,9 @@ class Runner:
 
             target = batch['target']
 
+            if target['target_cnst'].shape[1] > self.max_batch_size:
+                continue 
+
             lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
             df += target['target_cnst'].shape[1]
             if self.add_all_pos:
@@ -190,9 +195,9 @@ class Runner:
         self.accelerator.load_state(model_path)
         init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
 
-        # if self.dataset == "LF-AmazonTitles-1.3M" and init >= params.cl_start:
-            # self.accelerator.print("Updating number of sampled positive to 2.")
-            # self.train_dl.dataset.num_pos = 2
+        if self.update_pos != -1 and init > params.cl_start:
+            self.accelerator.print(f"\nUpdating number of sampled positive to {self.update_pos}.\n")
+            self.train_dl.dataset.num_pos = self.update_pos
 
         if params.test:
             self.evaluate(model.module, params, init)
@@ -256,9 +261,9 @@ class Runner:
 
             if epoch == cl_start:
                 self.accelerator.save_state(params.model_dir + f'/model_{cl_start}.pth')
-                # if self.dataset == "LF-AmazonTitles-1.3M":
-                #     self.accelerator.print("Updating number of sampled positive to 2.")
-                #     self.train_dl.dataset.num_pos = 2
+                if self.update_pos != -1:
+                    self.accelerator.print(f"\nUpdating number of sampled positive to {self.update_pos}.\n")
+                    self.train_dl.dataset.num_pos = self.update_pos
             
             if (epoch - cl_start) % params.eval_step == 0:
                 self.evaluate(model.module, params, epoch)

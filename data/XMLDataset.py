@@ -257,7 +257,7 @@ class QCDataset(XMLData):
         out = {
                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-                'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} 
+                'target':  {'pos_lbls': list(labels), 'neg_lbls': list(neg_lbl_idxs), 'batch_lbls': lbl_idxs} #, 'neg_pool': list(neg_pool)} 
               }
         return out
     
@@ -314,6 +314,11 @@ class QCDataset(XMLData):
             offset = target_cnst.shape[1] - self.max_batch_size
             rand_hard_negs = torch.randperm(hard_negs.shape[0])[:-offset]
             hard_negs = hard_negs[rand_hard_negs]
+
+        # elif self.max_batch_size - target_cnst.shape[1] > 500:
+        #     offset = self.max_batch_size - target_cnst.shape[1]
+        #     all_pos = np.array([y for x in batch for y in x['target']['pos_lbls']]).flatten()
+
 
         candidates = torch.cat((pos_lbls, hard_negs))
         lbl_ii, lbl_am = lbl_ii[unq_labels][candidates], lbl_am[unq_labels][candidates]

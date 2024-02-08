@@ -138,7 +138,8 @@ if __name__ == '__main__':
     parser.add_argument('--batch-on-labels', action='store_true')
 
     #In-batch Clustering params
-    parser.add_argument('--num-pos', type=int, default = 4)
+    parser.add_argument('--num-pos', type=int, default = 3)
+    parser.add_argument('--update-pos', type=int, default = -1)
     parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--rebatch', action = 'store_true')
     parser.add_argument('--add-all-pos', action = 'store_true')

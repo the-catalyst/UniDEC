@@ -23,13 +23,11 @@ class SupConDR(nn.Module):
         self.contrastive_dims = params.contrastive_dims
         self.temp = nn.Parameter(torch.tensor(params.temp)) 
         self.init_classifiers()
+        self.pal = params.pal
 
         print(f"Using temp = {self.temp.item()} for this model training.")
 
         #https://www.sbert.net/examples/applications/computing-embeddings/README.html
-        # if "Wiki" in params.dataset:
-        #     self.bert = SentenceTransformer("msmarco-distilroberta-base-v2")
-        # else:
         self.bert = SentenceTransformer("msmarco-distilbert-base-v4")
         
         lr = params.lr
@@ -69,18 +67,31 @@ class SupConDR(nn.Module):
             return cnst_embeddings, None    
         return cnst_embeddings 
 
-    def compute_supcon_loss(self, cos_sim, target, is_lab=False):
-        exp_sim = F.log_softmax(cos_sim, dim=-1) 
-        soft_logits = (target * exp_sim).sum(dim=-1) 
-        loss = - (soft_logits/target.sum(dim=-1)).mean()
+    def compute_supcon_loss(self, cos_sim, target, is_clf=False):
+        if self.pal:
+            exp_sim = torch.exp(cos_sim)
+            target_sum = target.sum(-1)
+            target_mask_pos = target/target_sum[..., None]
+            target_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
+            exp_sim_p = (exp_sim*target_mask).sum(-1)
+
+            probs = exp_sim/exp_sim_p[..., None]
+            log_probs = torch.log(probs)
+
+            soft_logits = (target * log_probs).sum(dim=-1) 
+            loss = - (soft_logits/target_sum).mean()
+
+        else:
+            exp_sim = F.log_softmax(cos_sim, dim=-1) 
+            soft_logits = (target * exp_sim).sum(dim=-1)             
+            loss = - (soft_logits/target.sum(dim=-1)).mean()
+        
         return loss
 
     def forward(self, docs, lbls = None, target = None, step=100):
         
-        num_pos_labs = target['num_pos_labs']
-        target = target['target_cnst']
+        target, num_pos_labs = target['target_cnst'], target['num_pos_labs']
 
-        # print(docs['input_ids'].shape, lbls['input_ids'].shape)
         doc_embs = self.encode(docs)        
         lbl_embs = self.encode(lbls)
         
