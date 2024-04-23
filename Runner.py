@@ -4,7 +4,6 @@ import math
 import time
 # import logging
 import numpy as np
-import numba as nb
 from tqdm import tqdm
 import scipy.sparse as sp
 import torch
@@ -12,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.distributed as dist
 import torch.optim as optim
+from accelerate.utils import broadcast, send_to_device
 from transformers import AdamW, get_linear_schedule_with_warmup
 from dense_clustering import cluster_dense_embs
 from accelerate.logging import get_logger
@@ -27,7 +27,8 @@ class Runner:
         self.top_k = top_k
         self.num_proc = params.num_proc
         self.dataset = params.dataset
-        self.DEVICE = torch.cuda.current_device()
+        self.DEVICE = accelerator.device
+        self.proc_id = int(str(accelerator.device)[-1])
         self.inv_prop = torch.from_numpy(inv_prop.astype(np.float64))
         self.model_dir = params.model_dir
         self.shortlist_size = params.shortlist_size
@@ -74,7 +75,9 @@ class Runner:
             del model.anns.anns
             hard_negs = all_preds[0].cpu().numpy()
             np.save(self.model_dir + '/hard_negatives.npy', hard_negs)
+            del all_preds
         
+        torch.cuda.empty_cache()
         self.accelerator.wait_for_everyone()
         self.train_dl.dataset.reload_negatives()
         
@@ -112,6 +115,36 @@ class Runner:
 
         self.accelerator.wait_for_everyone()
 
+    def process_batch_for_multi_GPU_train(self, batch):
+
+        def split_batch(x):
+            batch_size = (x['input_ids'].shape[0]//self.num_proc)
+            if x['input_ids'].shape[0] % batch_size > 0:
+                batch_size += 1
+            x['input_ids'] = x['input_ids'][batch_size * self.proc_id : batch_size * (self.proc_id + 1)]
+            x['attention_mask'] = x['attention_mask'][batch_size * self.proc_id : batch_size * (self.proc_id + 1)]
+            return x, batch_size
+
+        num_lbls = torch.ones(1).to(self.DEVICE) * batch['lbls']['input_ids'].shape[0]
+        num_lbls = broadcast(num_lbls)
+        num_lbls = int(num_lbls.item())
+
+        batch['docs'] = {k: v.to(self.DEVICE) for k, v in batch['docs'].items()}
+        batch['docs'], batch['doc_batch_size'] = split_batch(batch['docs'])
+        # print(self.DEVICE, batch['docs']['input_ids'].shape, batch['doc_batch_size'])
+        
+        batch['lbls'] = {k: v[:num_lbls].to(self.DEVICE) for k, v in batch['lbls'].items()}
+        batch['lbls'] = self.accelerator.pad_across_processes(batch['lbls'])
+        batch['lbls'] = broadcast(batch['lbls'])
+        batch['lbls'], batch['lbl_batch_size'] = split_batch(batch['lbls'])
+        # print(self.DEVICE, batch['lbls']['input_ids'].shape, batch['lbl_batch_size'])
+
+        batch['target']['target_cnst'] = send_to_device(batch['target']['target_cnst'], self.DEVICE)
+        batch['target']['target_cnst'] = self.accelerator.pad_across_processes(batch['target']['target_cnst'], dim=1)
+        batch['target']['target_cnst'] = broadcast(batch['target']['target_cnst'])
+        batch['target']['target_cnst'] = batch['target']['target_cnst'][:, :num_lbls]
+
+        return batch
 
     def fit_one_epoch(self, model, epoch):
         torch.cuda.empty_cache()
@@ -128,18 +161,25 @@ class Runner:
         for step, batch in enumerate(pbar):
             self.optimizer.zero_grad()
 
-            target = batch['target']
+            if self.num_proc > 1:
+                batch = self.process_batch_for_multi_GPU_train(batch)
+            else:
+                batch['docs'] = send_to_device(batch['docs'], self.DEVICE)
+                batch['lbls'] = send_to_device(batch['lbls'], self.DEVICE)
+                batch['target']['target_cnst'] = batch['target']['target_cnst'].to(self.DEVICE)
 
-            if target['target_cnst'].shape[1] > self.max_batch_size:
+            if batch['target']['target_cnst'].shape[1] > self.max_batch_size:
                 continue 
 
-            lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
-            df += target['target_cnst'].shape[1]
-            if self.add_all_pos:
-                clf += torch.mean(torch.sum(target['target_clf'], axis=1))
+            if self.accelerator.is_main_process:
+                target = batch['target']
 
-            # pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'CLF': target['clf_cands'].shape[0]})
-            pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
+                lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
+                df += target['target_cnst'].shape[1]
+                if self.add_all_pos:
+                    clf += torch.mean(torch.sum(target['target_clf'], axis=1))
+
+                pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
             loss_cnst, probs_cos, loss_clf, probs_dot, candidates = model(**batch, step=step)
             
@@ -147,44 +187,48 @@ class Runner:
                 loss_cnst = loss_cnst * self.loss_lambda
                 loss_clf = loss_clf * (1 - self.loss_lambda)
             
-            loss = loss_cnst + loss_clf
-            train_loss_cnst += loss_cnst.detach()
-            train_loss_clf += loss_clf.detach()
-            
-            self.accelerator.backward(loss)    
+            loss = loss_cnst + loss_clf            
+            self.accelerator.backward(loss)
             self.optimizer.step()
             self.scheduler.step()
             
             # pbar.set_postfix({'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
-            if probs_cos.shape[1] < self.top_k:
-                continue
+            if self.accelerator.is_main_process:
+                train_loss_cnst += loss_cnst.detach()
+                train_loss_clf += loss_clf.detach()
 
-            if probs_cos is not None:
-                preds_cos = torch.topk(probs_cos, self.top_k)[1]
-                preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
-                self.predict(preds_cos, target['lbls'], self.cos_score)
+                if probs_cos is not None and probs_cos.shape[1] >= self.top_k:
+                    preds_cos = torch.topk(probs_cos, self.top_k)[1].to('cpu')
+                    preds_cos = target['cnst_labels'][preds_cos]
+                    # preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
+                    self.predict(preds_cos, target['lbls'], self.cos_score)
 
-            if probs_dot is not None:
-                preds_dot = torch.topk(probs_dot, self.top_k)[1]
-                preds_dot = candidates[preds_dot].detach().cpu()
-                self.predict(preds_dot, target['lbls'], self.dot_score)
+                if probs_dot is not None:
+                    preds_dot = torch.topk(probs_dot, self.top_k)[1]
+                    preds_dot = candidates[preds_dot].detach().cpu()
+                    self.predict(preds_dot, target['lbls'], self.dot_score)
 
-        train_loss_clf /= self.num_train_dl
-        train_loss_cnst /= self.num_train_dl
+            self.accelerator.wait_for_everyone()
 
-        self.accelerator.print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
-        self.accelerator.print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Doc: {(clf//self.num_train_dl)}')
-        self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
+        if self.accelerator.is_main_process:
+            train_loss_clf /= self.num_train_dl
+            train_loss_cnst /= self.num_train_dl
 
-        prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
-        self.accelerator.print(f'ANNS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}')
-        self.logger.info(f'ANNS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n', main_process_only=True)
+            print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
+            print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Doc: {(clf//self.num_train_dl)}')
+            self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
 
-        if hasattr(model, 'ext_classif_embed'):
-            prec = self.dot_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
-            self.accelerator.print(f'CLFS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n')
-            self.logger.info(f'CLFS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n', main_process_only=True)
+            prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
+            print(f'ANNS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}')
+            self.logger.info(f'ANNS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n', main_process_only=True)
+
+            if hasattr(model, 'ext_classif_embed'):
+                prec = self.dot_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
+                print(f'CLFS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n')
+                self.logger.info(f'CLFS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}\n', main_process_only=True)
+        
+        self.accelerator.wait_for_everyone()
 
 
     def initialize_model(self, model, params, steps_per_epoch):
@@ -193,14 +237,15 @@ class Runner:
         self.logger.info(f'loading model from {model_path}', main_process_only=True)
 
         self.accelerator.load_state(model_path)
-        init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
-
-        if self.update_pos != -1 and init > params.cl_start:
-            self.accelerator.print(f"\nUpdating number of sampled positive to {self.update_pos}.\n")
-            self.train_dl.dataset.num_pos = self.update_pos
+        # init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
+        init = 10
 
         if params.test:
             self.evaluate(model.module, params, init)
+
+        if self.update_pos != -1 and init >= params.cl_start:
+            self.accelerator.print(f"\nUpdating number of sampled positive to {self.update_pos}.\n")
+            self.train_dl.dataset.num_pos = self.update_pos
 
         self.accelerator.wait_for_everyone()
 
@@ -232,7 +277,8 @@ class Runner:
         self.optimizer = AdamW(model.dense_grouped_params, lr=params.lr)
         self.steps_per_epoch = len(self.train_dl)
 
-        model, self.optimizer, self.train_dl = self.accelerator.prepare(model, self.optimizer, self.train_dl)
+        # model, self.optimizer, self.train_dl = self.accelerator.prepare(model, self.optimizer, self.train_dl)
+        model, self.optimizer = self.accelerator.prepare(model, self.optimizer)
         self.num_train_dl = len(self.train_dl)
         
         init, last_batch = 0, -1        
@@ -241,7 +287,8 @@ class Runner:
                                                 num_warmup_steps = 3*self.steps_per_epoch, last_epoch=last_batch,
                                                 num_training_steps=params.num_epochs*self.steps_per_epoch)
         
-        self.test_dl, self.doc_dl, self.label_dl, self.scheduler = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl, self.scheduler)
+        # self.test_dl, self.doc_dl, self.label_dl, self.scheduler = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl, self.scheduler)
+        self.test_dl, self.doc_dl, self.label_dl = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl)
 
         cl_start, cl_update = params.cl_start, params.cl_update
 
@@ -271,43 +318,47 @@ class Runner:
                 if self.hard_min_negs and epoch >= cl_start and (epoch - cl_start) % cl_update == 0:
                     doc_embs = self.create_hard_negatives(model.module, epoch)
                 else:
-                    doc_embs = None 
+                    doc_embs = None       
+                    if self.accelerator.is_main_process:          
+                        del model.module.anns.anns
                 
-                # del model.module.anns.anns
                 self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update, doc_embs)                
                 del doc_embs            
             else:
                 self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update)
+            
 
-    def evaluate_decision_tree(self, model, params):    
+
+
+    # def evaluate_decision_tree(self, model, params):    
         
-        torch.cuda.empty_cache()
+    #     torch.cuda.empty_cache()
 
-        self.accelerator.print("Creating Train Document Embeddings")
-        train_enc_embs, train_clf_embs = model.get_dataset_embeddings(self.doc_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
+    #     self.accelerator.print("Creating Train Document Embeddings")
+    #     train_enc_embs, train_clf_embs = model.get_dataset_embeddings(self.doc_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
 
-        ##Get Encoder Label Embeddings
-        lbl_enc_embs = model.get_dataset_embeddings(self.label_dl, tqdm_disable = not self.accelerator.is_main_process)
+    #     ##Get Encoder Label Embeddings
+    #     lbl_enc_embs = model.get_dataset_embeddings(self.label_dl, tqdm_disable = not self.accelerator.is_main_process)
 
-        lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
+    #     lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
 
-        model.anns.build_index(lbl_clf_embs)
-        clf_cands, clf_probs = model.anns.search(train_clf_embs.float(), k=100)
+    #     model.anns.build_index(lbl_clf_embs)
+    #     clf_cands, clf_probs = model.anns.search(train_clf_embs.float(), k=100)
 
-        torch.cuda.empty_cache()
+    #     torch.cuda.empty_cache()
 
-        model.anns.build_index(lbl_enc_embs)
-        enc_cands, enc_probs = model.anns.search(train_clf_embs.float(), k=200)
+    #     model.anns.build_index(lbl_enc_embs)
+    #     enc_cands, enc_probs = model.anns.search(train_clf_embs.float(), k=200)
 
-        breakpoint()
+    #     breakpoint()
         
-        self.accelerator.print("Creating Test Document Embeddings")
-        test_enc_embs, test_clf_embs = model.get_dataset_embeddings(self.test_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
+    #     self.accelerator.print("Creating Test Document Embeddings")
+    #     test_enc_embs, test_clf_embs = model.get_dataset_embeddings(self.test_dl, is_doc=True, tqdm_disable = not self.accelerator.is_main_process)
         
 
-        self.latest_anns_ep = epoch
+    #     # self.latest_anns_ep = epoch
         
-        self.accelerator.wait_for_everyone()
+    #     self.accelerator.wait_for_everyone()
 
 
     def evaluate(self, model, params, epoch):    
@@ -325,25 +376,28 @@ class Runner:
             ##Get Classifier Label Embeddings
             if test_clf_embs is not None:
                 lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
+                # lbl_clf_embs = model.ext_classif_embed.weight[:-1].data.detach()
             
                 ##Concat Embeddings
                 lbl_embs = torch.hstack((lbl_enc_embs, lbl_clf_embs))
                 test_doc_embs = torch.hstack((test_enc_embs, test_clf_embs))
                 model.anns.build_index(lbl_embs)
-                self.test(model, test_doc_embs, params, epoch, 'COMB')
+                self.test(model, test_doc_embs, 'COMB')
             
                 torch.cuda.empty_cache()
 
                 model.anns.build_index(lbl_clf_embs)
-                self.test(model, test_clf_embs, params, epoch, 'CLFS')
+                self.test(model, test_clf_embs, 'CLFS')
 
+                del lbl_clf_embs
                 torch.cuda.empty_cache()
 
             model.anns.build_index(lbl_enc_embs)
-            self.test(model, test_enc_embs, params, epoch, 'ANNS')
-
-        self.latest_anns_ep = epoch
+            self.test(model, test_enc_embs, 'ANNS')
         
+        del test_enc_embs, test_clf_embs, lbl_enc_embs
+        torch.cuda.empty_cache()
+        self.latest_anns_ep = epoch
         self.accelerator.wait_for_everyone()
         
         
@@ -354,8 +408,8 @@ class Runner:
             if num != None:
                 match = match.double() 
                 match[match > 0] = self.inv_prop[pred[match > 0]]
-                num += torch.cumsum(match, dim=0)
 
+                num += torch.cumsum(match, dim=0)
                 inv_prop_sample = torch.sort(self.inv_prop[tr], descending=True)[0]
 
                 match = torch.zeros(self.top_k) 
@@ -364,7 +418,7 @@ class Runner:
                 den += np.cumsum(match)
 
 
-    def test(self, model, doc_cache_embs, params, epoch=0, inference = 'ANNS'):
+    def test(self, model, doc_cache_embs, inference = 'ANNS'):
         model.eval()
         with torch.no_grad():
             self.extreme_count = torch.zeros(self.top_k, dtype=torch.int32)
@@ -381,6 +435,7 @@ class Runner:
             preds = torch.topk(probs, self.top_k)[1]
             preds = candidates[np.arange(preds.shape[0]).reshape(-1, 1), preds]
 
+            # https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
             Y = self.test_dl.dataset.Y_lbls
             test_labels = [torch.from_numpy(x) for x in np.split(Y.indices, Y.indptr[1:-1])]
             self.predict(preds, test_labels, self.extreme_count, self.num, self.den)

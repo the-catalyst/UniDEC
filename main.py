@@ -1,6 +1,3 @@
-import sys
-sys.path.append('src/data')
-sys.path.append('src/models')
 import os
 import math
 import torch
@@ -10,36 +7,26 @@ import numpy as np
 import scipy.sparse as sp
 from torch.utils.data import DataLoader
 from accelerate import Accelerator, DistributedDataParallelKwargs
+from accelerate.utils import set_seed
 
-from data_utils import *
-from XMLDataset import *
+from data.data_utils import *
+from data.XMLDataset import *
 import Runner
-from SupConDR import SupConDR
-from SupConXML import SupConXML
-from SupConBCE import SupConBCE
+from models.SupConDR import SupConDR
+from models.SupConXML import SupConXML
 from dense_clustering import cluster_dense_embs
 import torch.multiprocessing
 torch.multiprocessing.set_sharing_strategy('file_system')
 
-
-def seed_everything(seed=29):
-    random.seed(seed)
-    os.environ['PYTHONHASHSEED'] = str(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.enabled = False
-    torch.backends.cudnn.benchmark = False
-
-
 def main(params):
 
     ddp_handler = DistributedDataParallelKwargs(find_unused_parameters=False)
-    accelerator = Accelerator(kwargs_handlers=[ddp_handler], even_batches=False, mixed_precision='fp16')
+    accelerator = Accelerator(kwargs_handlers=[ddp_handler], even_batches=False, mixed_precision='bf16')
     DEVICE = accelerator.device
+    params.device = accelerator.device
 
-    seed_everything(params.seed)
+    set_seed(params.seed)
+
     accelerator.print(f"Initialized seed to {params.seed}")
     params.num_proc = accelerator.num_processes
 
@@ -50,12 +37,12 @@ def main(params):
 
     params.data_path = os.path.join(params.data_dir, params.dataset)
     accelerator.print(f"Loading {params.pre_trained_model} data")
-    x_train, trn_xy, x_test, tst_xy, x_label, trn_xy_pairs, inv_prop = create_data(params) if params.create_data else load_data(params)
-    params.num_labels = trn_xy.shape[1]
+    X_trn, Y_trn, X_tst, Y_tst, X_lbl, inv_prop = create_data(params) if params.create_data else load_data(params)
+    params.num_labels = Y_trn.shape[1]
 
-    test_dataset = XMLData(x_test, x_label, tst_xy, params, mode='test')
+    test_dataset = XMLData(X_tst, X_lbl, Y_tst, params)
 
-    train_dataset = QCDataset(x_train, x_label, trn_xy, params)
+    train_dataset = QCDataset(X_trn, X_lbl, Y_trn, params)
     train_order_fname = f"{params.model_dir}/train_order.dat"
     train_bs_fname = f"{params.model_dir}/train_batch_size.dat"
 
@@ -73,9 +60,9 @@ def main(params):
         else:
             # Only create a new one if you are not loading a model
             accelerator.print("Creating new training order")
-            embs = torch.rand(trn_xy.shape[0], 64).to(DEVICE)
+            embs = torch.rand(Y_trn.shape[0], 64).to(DEVICE)
             # embs = torch.from_numpy(np.load(params.model_dir + '/doc_embs.npy')) #.to(DEVICE)
-            cluster_mat = cluster_dense_embs(embs, device=DEVICE, tree_depth=int(math.log(trn_xy.shape[0]/params.batch_size, 2)))
+            cluster_mat = cluster_dense_embs(embs, device=DEVICE, tree_depth=int(math.log(Y_trn.shape[0]/params.batch_size, 2)))
             embs = embs.detach().cpu().numpy()
             del embs
             cmat = cluster_mat[np.random.permutation(cluster_mat.shape[0])]
@@ -95,16 +82,17 @@ def main(params):
     test_dl = DataLoader(dataset = test_dataset, batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=test_dataset.collate_fn, pin_memory=True)
 
-    label_dl = DataLoader(dataset = DocDataset(x_label), batch_size=8192, shuffle=False, 
+    label_dl = DataLoader(dataset = DocDataset(X_lbl), batch_size=8192, shuffle=False, 
                                 num_workers=4, collate_fn=DocDataset.collate_fn, pin_memory=True)
     
-    doc_dl = DataLoader(dataset = DocDataset(x_train), batch_size=4*params.batch_size, shuffle=False, 
+    doc_dl = DataLoader(dataset = DocDataset(X_trn), batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=DocDataset.collate_fn, pin_memory=True)
 
-    model = globals()[params.encoder](params, train_dl.dataset)
+    model = globals()[params.encoder](params)
 
     runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, [train_order, train_bs, cluster_mat], params)
     runner.train(model, params) 
+    # accelerator.terminate_process
 
 
 if __name__ == '__main__':
@@ -132,7 +120,8 @@ if __name__ == '__main__':
     parser.add_argument('--temp', type=float, default = 18.)
 
     parser.add_argument('--score-fusion', action='store_true')
-    parser.add_argument('--pal', action='store_true')
+    parser.add_argument('--fill-batch', action='store_true')
+    parser.add_argument('--bal', action='store_true')
     parser.add_argument('--create-data', action='store_true', help='Create Data or load data')
     parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
     parser.add_argument('--batch-on-labels', action='store_true')
@@ -143,6 +132,7 @@ if __name__ == '__main__':
     parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--rebatch', action = 'store_true')
     parser.add_argument('--add-all-pos', action = 'store_true')
+    parser.add_argument('--add-bce-loss', action = 'store_true')
     parser.add_argument('--max-batch-size', type=int, default=4500, help='Learning Rate')
 
     parser.add_argument('--cl-start', type=int, default=5, help='Epoch to start using in-batch clustering')

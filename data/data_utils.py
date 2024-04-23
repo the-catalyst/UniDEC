@@ -99,7 +99,7 @@ def load_data(args):
         inv_prop = get_inv_prop(Y_trn, args)
         np.save(os.path.join(args.data_path, 'inv_prop.npy'), inv_prop)
 
-    return X_trn, Y_trn, X_tst, Y_tst, X_lbl, Y_trn, inv_prop
+    return X_trn, Y_trn, X_tst, Y_tst, X_lbl, inv_prop
 
 def load_short_data_raw(args):
     trn_data, trn_labels = [], []
@@ -196,7 +196,7 @@ def data_cleaner(data):
 
 def clean_str(string):
     string = re.sub(r"_", " ", string)
-    string = ' '.join([word for word in string.split() if word not in cachedStopWords])
+    # string = ' '.join([word for word in string.split() if word not in cachedStopWords])
     string = re.sub('(?<=[A-Za-z]),', ' ', string)
     string = re.sub(r"(),!?", "", string)
     string = re.sub(r"[^A-Za-z0-9\.\'\`]", " ", string)
