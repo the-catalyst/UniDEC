@@ -50,7 +50,7 @@ class SupConDR(nn.Module):
         input_ids, attn_mask = x['input_ids'], x['attention_mask']
 
         max_len = torch.max(torch.sum(attn_mask, dim=1))
-        input_ids, attn_mask = input_ids[:, :max_len], attn_mask[:, :max_len]        
+        input_ids, attn_mask = input_ids[:, :max_len], attn_mask[:, :max_len] 
 
         bert_out = self.bert({'input_ids': input_ids, 'attention_mask': attn_mask})
         cnst_emb = F.normalize(self.cnst_head(bert_out['sentence_embedding']))
@@ -74,23 +74,21 @@ class SupConDR(nn.Module):
         return cnst_embeddings 
 
     def compute_supcon_loss(self, cos_sim, target):
-        if self.bal:
-            exp_sim = torch.exp(cos_sim)
-            target_sum = target.sum(-1)
-            target_mask_pos = target/target_sum[..., None]
-            target_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
-            exp_sim_p = (exp_sim * target_mask).sum(-1)
-
-            probs = exp_sim/exp_sim_p[..., None]
-            log_probs = torch.log(probs)
+        if self.bal:            
+            num_pos = target.sum(-1)
+            target_mask_pos = target/num_pos[..., None]
+            denom_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
+            
+            denom_val = (torch.exp(cos_sim) * denom_mask).sum(-1)            
+            log_probs = cos_sim - torch.log(denom_val)[..., None]
 
             soft_logits = (target * log_probs).sum(dim=-1) 
-            loss = - (soft_logits/target.sum(-1)).mean()
+            loss = - (soft_logits/num_pos).mean()
 
         else:
             exp_sim = F.log_softmax(cos_sim, dim=-1) 
             soft_logits = (target * exp_sim).sum(dim=-1)             
-            loss = - (soft_logits/target.sum(dim=-1)).mean()
+            loss = - (soft_logits/target.sum(-1)).mean()
         
         return loss
 

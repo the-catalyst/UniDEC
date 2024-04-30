@@ -157,7 +157,7 @@ class QCDataset(Dataset):
         self.num_negs = params.num_negs
         self.num_pos = params.num_pos
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), -0.5)
-        self.max_batch_size = params.max_batch_size
+        self.label_pool_size = params.label_pool_size
         self.neg_pool_size = (params.num_negs * params.cl_update)
         self.add_all_pos = params.add_all_pos
         self.fill_batch = params.fill_batch
@@ -168,23 +168,23 @@ class QCDataset(Dataset):
     def __getitem__(self, idx):
         doc_idx = idx
         labels = self.XY[doc_idx].indices
-        lbl_idxs = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
+        sel_pos_lbls = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
 
         if hasattr(self, 'negatives'):
             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
             neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
             
             try:
-                neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool])) 
+                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool])) 
             except: 
-                neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs)
+                neg_lbls = np.random.choice(neg_pool, self.num_negs)
 
-            lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
+            # lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
-            neg_pool = []
-            neg_lbl_idxs = []
+            # neg_pool = []
+            neg_lbls = np.array([])
 
-        out = {'doc_idx': doc_idx, 'pos_lbls': list(labels), 'batch_lbls': lbl_idxs}
+        out = {'doc_idx': doc_idx, 'pos_lbls': labels, 'neg_lbls': neg_lbls, 'sel_pos_lbls': sel_pos_lbls}
         
         return out
 
@@ -193,67 +193,56 @@ class QCDataset(Dataset):
     
     def collate_fn(self, batch):
         batch_docs = np.array([x['doc_idx'] for x in batch])
-        doc_ii = self.docs['input_ids'][batch_docs]
-        doc_am = self.docs['attention_mask'][batch_docs]
         
-        batch_labels = np.unique(np.array([x['batch_lbls'] for x in batch]).flatten())
+        batch_labels, batch_stats = np.unique(np.concatenate([x['sel_pos_lbls'] for x in batch], axis = None), return_counts = True)
+
+        batch_gap = self.label_pool_size - len(batch_labels)
+
+        if batch_gap < 0:
+            pos_impt = np.argsort(-batch_stats)
+            batch_labels = batch_labels[pos_impt][:batch_gap]
+        
+        elif batch_gap > 100:
+            if hasattr(self, 'negatives'):
+                neg_batch_lbls, neg_stats = np.unique(np.concatenate([x['neg_lbls'] for x in batch], axis = None), return_counts = True)
+                neg_mask = np.isin(neg_batch_lbls, batch_labels, invert=True)
+                neg_batch_lbls, neg_stats = neg_batch_lbls[neg_mask], neg_stats[neg_mask]
+                if len(neg_batch_lbls) > batch_gap:
+                    neg_impt = np.argsort(-neg_stats)
+                    neg_batch_lbls = neg_batch_lbls[neg_impt][:batch_gap]
+                batch_labels = np.concatenate((batch_labels, neg_batch_lbls))
+
+            else:
+                all_pos_lbls, all_pos_stats = np.unique(np.concatenate([x['pos_lbls'] for x in batch], axis = None), return_counts = True)
+                pos_mask = np.isin(all_pos_lbls, batch_labels, invert=True)
+                all_pos_lbls, all_pos_stats = all_pos_lbls[pos_mask], all_pos_stats[pos_mask]
+                pos_impt = np.argsort(-all_pos_stats)
+                extra_pos_lbls = all_pos_lbls[pos_impt][:batch_gap]
+                batch_labels = np.concatenate((batch_labels, extra_pos_lbls))
 
         target_cnst = np.zeros((len(batch_docs), len(batch_labels)), dtype=np.float32)
-
-        if self.add_all_pos:
-            extra_positives = np.array([y for x in batch for y in x['pos_lbls']]).flatten()
-            # extra_positives = np.array([y for x in batch for y in np.random.choice(x['target']['pos_lbls'], 6)]).flatten()
-            batch_cands = np.unique(np.concatenate((batch_labels, extra_positives)))
-            target_clf = np.zeros((len(batch_docs), len(batch_cands)), dtype=np.float32)
 
         positive_labels = []
         
         for i, b in enumerate(batch):
             positive_labels.append(torch.tensor(b['pos_lbls']))
             target_cnst[i] = np.isin(batch_labels, b['pos_lbls']).astype(np.float32)
-            
-            if self.add_all_pos:
-                target_clf[i] = np.isin(batch_cands, b['pos_lbls']).astype(np.float32)
 
-        target_cnst = torch.from_numpy(target_cnst) 
+        lbls_per_doc = target_cnst.sum(1)
+        doc_mask = lbls_per_doc > 0
 
-        if target_cnst.shape[1] > self.max_batch_size:
-            lbl_freq = target_cnst.sum(0)
-            pos_lbls = lbl_freq.nonzero(as_tuple=True)[0]
-            hard_negs = torch.where(lbl_freq == 0.)[0]
+        doc_ii = self.docs['input_ids'][batch_docs][doc_mask]
+        doc_am = self.docs['attention_mask'][batch_docs][doc_mask]        
 
-            offset = target_cnst.shape[1] - self.max_batch_size
-            rand_hard_negs = torch.randperm(hard_negs.shape[0])[:-offset]
-            hard_negs = hard_negs[rand_hard_negs]
-
-            candidates = torch.cat((pos_lbls, hard_negs))
-            batch_labels = batch_labels[candidates]
-            target_cnst = target_cnst[:, candidates]
-
-        elif self.fill_batch and ((self.max_batch_size - target_cnst.shape[1]) > 200):
-            offset = self.max_batch_size - target_cnst.shape[1]
-            rand_negs = np.random.choice(self.num_labels, offset-200)
-            pos_pool = np.array([y for x in batch for y in x['pos_lbls']]).flatten()
-            rand_negs = np.setdiff1d(rand_negs, pos_pool)
-            batch_labels = np.concatenate((batch_labels, rand_negs))
-            target_cnst = torch.hstack((target_cnst, torch.zeros(len(batch_docs), len(rand_negs))))
+        target_cnst = torch.from_numpy(target_cnst[doc_mask]) 
         
         lbl_ii = self.lbls['input_ids'][batch_labels]
         lbl_am = self.lbls['attention_mask'][batch_labels]
 
         collated = {'target': {'target_cnst': target_cnst, 'lbls': positive_labels, 'cnst_labels': torch.from_numpy(batch_labels)}}
-        
-        if self.add_all_pos:
-            collated['target']['target_clf'] = torch.from_numpy(target_clf)
-            collated['target']['clf_cands'] = torch.from_numpy(batch_cands)
 
         collated['docs'] = {'input_ids': doc_ii, 'attention_mask': doc_am}
         collated['lbls'] = {'input_ids': lbl_ii, 'attention_mask': lbl_am}
-
-        # max_doc, max_lbl = torch.max(torch.sum(doc_am, dim=1)), torch.max(torch.sum(lbl_am, dim=1))
-
-        # collated['docs'] = {'input_ids': doc_ii[:, :max_doc], 'attention_mask': doc_am[:, :max_doc]}
-        # collated['lbls'] = {'input_ids': lbl_ii[:, :max_lbl], 'attention_mask': lbl_am[:, :max_lbl]}
 
         return collated
 

@@ -13,6 +13,7 @@ class SupConXML(nn.Module):
         self.embed_dim = 768
         self.dataset = params.dataset
         self.num_proc = params.num_proc
+        self.device = params.device
         self.bal = params.bal
         self.num_labels = params.num_labels
         self.add_all_pos = params.add_all_pos
@@ -108,16 +109,15 @@ class SupConXML(nn.Module):
 
     def compute_supcon_loss(self, cos_sim, target):
         if self.bal:
-            exp_sim = torch.exp(cos_sim)
-            target_sum = target.sum(-1)
-            target_mask_pos = target/target_sum[..., None]
-            target_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
-            exp_sim_p = (exp_sim*target_mask).sum(-1)
+            num_pos = target.sum(-1)
+            target_mask_pos = target/num_pos[..., None]
+            denom_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
+            
+            denom_val = (torch.exp(cos_sim) * denom_mask).sum(-1)            
+            log_probs = cos_sim - torch.log(denom_val)[..., None]
 
-            probs = exp_sim/exp_sim_p[..., None]
-            log_probs = torch.log(probs)
             soft_logits = (target * log_probs).sum(dim=-1) 
-            loss = - (soft_logits/target_sum).mean()
+            loss = - (soft_logits/num_pos).mean()
 
         else:
             exp_sim = F.log_softmax(cos_sim, dim=-1) 
@@ -138,7 +138,7 @@ class SupConXML(nn.Module):
             pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
         else: 
             target_clf, pos_cand_idx = target_cnst, pos_cnst_idx
-            candidates = target['cnst_labels']
+            candidates = target['cnst_labels'].to(self.device)
 
         # print(docs['input_ids'].shape, lbls['input_ids'].shape)
 

@@ -2,15 +2,12 @@ import os
 import gc
 import math
 import time
-# import logging
 import numpy as np
 from tqdm import tqdm
 import scipy.sparse as sp
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import torch.distributed as dist
-import torch.optim as optim
 from accelerate.utils import broadcast, send_to_device
 from transformers import AdamW, get_linear_schedule_with_warmup
 from dense_clustering import cluster_dense_embs
@@ -42,7 +39,7 @@ class Runner:
         self.latest_anns_ep = 0
         self.add_all_pos = params.add_all_pos
         self.update_pos = params.update_pos
-        self.max_batch_size = params.max_batch_size
+        self.label_pool_size = params.label_pool_size
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
         self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
@@ -60,38 +57,36 @@ class Runner:
             if self.accelerator.is_main_process:
                 model.anns.build_index(lbl_enc_embs)
             
+            del lbl_enc_embs
             torch.cuda.empty_cache()
             self.accelerator.wait_for_everyone()
         
         if doc_embs == None:
             doc_embs = model.get_dataset_embeddings(self.doc_dl, tqdm_disable = not self.accelerator.is_main_process)
-            if self.accelerator.is_main_process:
-                np.save(self.model_dir + '/doc_embs.npy', doc_embs.detach().cpu().numpy())
-            
-            self.accelerator.wait_for_everyone()
         
         if self.accelerator.is_main_process:
             all_preds = model.anns.search(doc_embs.float(), k = self.shortlist_size) 
-            del model.anns.anns
             hard_negs = all_preds[0].cpu().numpy()
             np.save(self.model_dir + '/hard_negatives.npy', hard_negs)
-            del all_preds
+            del model.anns.anns, all_preds, hard_negs
         
+        gc.collect()
         torch.cuda.empty_cache()
+        self.accelerator.free_memory()
         self.accelerator.wait_for_everyone()
         self.train_dl.dataset.reload_negatives()
         
         return doc_embs
 
 
-    def update_clustered_batches(self, model, epoch, model_dir, cl_start, cl_update, embs = None):
+    def update_clustered_batches(self, model, epoch, model_dir, cl_start, cl_update, embs = None, force_rebatch = False):
         if epoch >= cl_start:
-            if (epoch - cl_start) % cl_update == 0:
+            if (epoch - cl_start) % cl_update == 0 or force_rebatch == True:
                 if embs is None:
-                    print(f'Started creating updated label text embeddings at {time.ctime()}')
+                    self.accelerator.print(f'Started creating updated label text embeddings at {time.ctime()}')
                     torch.cuda.empty_cache()
                     embs = model.get_dataset_embeddings(self.doc_dl, tqdm_disable = not self.accelerator.is_main_process)
-                    print(f'Query embeddings created at {time.ctime()}')
+                    self.accelerator.print(f'Query embeddings created at {time.ctime()}')
                 
                 if self.accelerator.is_main_process:
                     self.cluster_mat = cluster_dense_embs(embs, embs.device, tree_depth=self.tree_depth).tocsr()
@@ -99,7 +94,6 @@ class Runner:
                 
                 embs = embs.detach().cpu().numpy()
                 del embs
-                gc.collect()
 
             self.accelerator.wait_for_everyone()
 
@@ -113,6 +107,8 @@ class Runner:
             print('Shuffling train order...\n')
             self.train_order[:] = np.random.permutation(len(self.train_dl.dataset))
 
+        gc.collect()
+        torch.cuda.empty_cache()
         self.accelerator.wait_for_everyone()
 
     def process_batch_for_multi_GPU_train(self, batch):
@@ -154,7 +150,7 @@ class Runner:
         self.dot_score = torch.zeros(self.top_k, dtype=torch.int32)
 
         model.train()
-        lf, df, clf = 0., 0., 0.
+        lf, df = 0., 0.
         loss_cnst, loss_clf = torch.tensor([0.]), torch.tensor([0.])
 
         pbar = tqdm(self.train_dl, desc=f"Epoch {epoch}", disable=not self.accelerator.is_main_process)
@@ -168,17 +164,10 @@ class Runner:
                 batch['lbls'] = send_to_device(batch['lbls'], self.DEVICE)
                 batch['target']['target_cnst'] = batch['target']['target_cnst'].to(self.DEVICE)
 
-            if batch['target']['target_cnst'].shape[1] > self.max_batch_size:
-                continue 
-
             if self.accelerator.is_main_process:
                 target = batch['target']
-
                 lf += torch.mean(torch.sum(target['target_cnst'], axis=1))
                 df += target['target_cnst'].shape[1]
-                if self.add_all_pos:
-                    clf += torch.mean(torch.sum(target['target_clf'], axis=1))
-
                 pbar.set_postfix({'DF': target['target_cnst'].shape[1], 'ContL': loss_cnst.item(), 'ClfL': loss_clf.item()})
 
             loss_cnst, probs_cos, loss_clf, probs_dot, candidates = model(**batch, step=step)
@@ -200,8 +189,7 @@ class Runner:
 
                 if probs_cos is not None and probs_cos.shape[1] >= self.top_k:
                     preds_cos = torch.topk(probs_cos, self.top_k)[1].to('cpu')
-                    preds_cos = target['cnst_labels'][preds_cos]
-                    # preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
+                    preds_cos = target['cnst_labels'][preds_cos] #.detach().cpu()
                     self.predict(preds_cos, target['lbls'], self.cos_score)
 
                 if probs_dot is not None:
@@ -216,7 +204,7 @@ class Runner:
             train_loss_cnst /= self.num_train_dl
 
             print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
-            print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}, Clf_Labels/Doc: {(clf//self.num_train_dl)}')
+            print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}')
             self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
 
             prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
@@ -237,8 +225,10 @@ class Runner:
         self.logger.info(f'loading model from {model_path}', main_process_only=True)
 
         self.accelerator.load_state(model_path)
+        if hasattr(model.module.anns, 'anns'):
+            print("ANNS being loaded")
         # init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
-        init = 10
+        init = 67
 
         if params.test:
             self.evaluate(model.module, params, init)
@@ -251,16 +241,11 @@ class Runner:
 
         doc_embs = None
 
-        # print("Loading train doc embeddings")
-        # doc_embs = torch.from_numpy(np.load(self.model_dir + '/doc_embs.npy')).to(self.DEVICE)
+        if params.re_hnm:
+            doc_embs = self.create_hard_negatives(model.module, init)
 
-        if params.rebatch:
-            if self.hard_min_negs and init >= params.cl_start:
-                doc_embs = self.create_hard_negatives(model.module, init, doc_embs)
-
-            self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs)
-
-            del doc_embs
+        self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs, params.rebatch)
+        del doc_embs
 
         return init
 
@@ -277,23 +262,22 @@ class Runner:
         self.optimizer = AdamW(model.dense_grouped_params, lr=params.lr)
         self.steps_per_epoch = len(self.train_dl)
 
-        # model, self.optimizer, self.train_dl = self.accelerator.prepare(model, self.optimizer, self.train_dl)
+        # self.train_dl, self.scheduler = self.accelerator.prepare(self.train_dl, self.scheduler)
         model, self.optimizer = self.accelerator.prepare(model, self.optimizer)
+        self.test_dl, self.doc_dl, self.label_dl = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl)
         self.num_train_dl = len(self.train_dl)
         
-        init, last_batch = 0, -1        
+        init, last_batch = 0, -1
+
+        if len(params.load_model):
+            init = self.initialize_model(model, params, self.steps_per_epoch)
+            last_batch = init * self.num_train_dl
 
         self.scheduler = get_linear_schedule_with_warmup(self.optimizer, 
                                                 num_warmup_steps = 3*self.steps_per_epoch, last_epoch=last_batch,
                                                 num_training_steps=params.num_epochs*self.steps_per_epoch)
-        
-        # self.test_dl, self.doc_dl, self.label_dl, self.scheduler = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl, self.scheduler)
-        self.test_dl, self.doc_dl, self.label_dl = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl)
 
         cl_start, cl_update = params.cl_start, params.cl_update
-
-        if len(params.load_model):
-            init = self.initialize_model(model, params, self.steps_per_epoch)
 
         if params.score_fusion:
             self.evaluate_decision_treeself.evaluate(model.module, params)
@@ -301,7 +285,11 @@ class Runner:
 
         doc_embs = None
 
-        for epoch in range(init + 1, params.num_epochs + 1):            
+        for epoch in range(init + 1, params.num_epochs + 1):    
+            gc.collect()
+            torch.cuda.empty_cache()
+            self.accelerator.free_memory()
+
             self.fit_one_epoch(model.module, epoch)
 
             self.accelerator.save_state(params.model_dir + f'/model_latest.pth')
@@ -326,8 +314,6 @@ class Runner:
                 del doc_embs            
             else:
                 self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update)
-            
-
 
 
     # def evaluate_decision_tree(self, model, params):    
