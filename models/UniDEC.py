@@ -7,19 +7,19 @@ from models.anns import FaissMIPSIndex
 import torch.nn.functional as F
 from sentence_transformers import SentenceTransformer
 
-class SupConXML(nn.Module):
+class UniDEC(nn.Module):
     def __init__(self, params):
-        super(SupConXML, self).__init__()
+        super(UniDEC, self).__init__()
         self.embed_dim = 768
         self.dataset = params.dataset
         self.num_proc = params.num_proc
         self.device = params.device
         self.bal = params.bal
         self.num_labels = params.num_labels
-        self.add_all_pos = params.add_all_pos
         self.shortlist_size = params.shortlist_size
         self.anns = FaissMIPSIndex(torch.cuda.current_device())
         self.add_bce_loss = params.add_bce_loss
+        self.only_bce_loss = params.only_bce_loss
 
         self.hidden_dims = params.hidden_dims
         self.contrastive_dims = params.contrastive_dims
@@ -132,13 +132,8 @@ class SupConXML(nn.Module):
         # num_pos_labs = target['num_pos_labs']
         pos_cnst_idx = target_cnst.sum(0).nonzero().squeeze()
 
-        if self.add_all_pos:
-            target_clf = target['target_clf']
-            candidates = target['clf_cands']
-            pos_cand_idx = target_clf.sum(0).nonzero().squeeze()
-        else: 
-            target_clf, pos_cand_idx = target_cnst, pos_cnst_idx
-            candidates = target['cnst_labels'].to(self.device)
+        target_clf, pos_cand_idx = target_cnst, pos_cnst_idx
+        candidates = target['cnst_labels'].to(self.device)
 
         # print(docs['input_ids'].shape, lbls['input_ids'].shape)
 
@@ -154,14 +149,15 @@ class SupConXML(nn.Module):
         #SupCon - Dot Product - Doc Model Outputs vs Label Clf Weights
         lbl_clf_embs = self.ext_drop(self.ext_classif_embed(candidates))
         dot_sim = (doc_clf_embs @ lbl_clf_embs.T)*self.temp
-        
-        loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
-        loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
-        loss_clf = (loss_dot_doc + loss_dot_lbl)/2 #+ self.loss_fn(dot_sim, target_clf)
-        
+
+        if self.only_bce_loss:
+            loss_clf = self.loss_fn(dot_sim, target_clf)
+        else:        
+            loss_dot_doc = self.compute_supcon_loss(dot_sim, target_clf)
+            loss_dot_lbl = self.compute_supcon_loss(dot_sim.T[pos_cand_idx], target_clf.T[pos_cand_idx])
+            loss_clf = (loss_dot_doc + loss_dot_lbl)/2 
+
         if self.add_bce_loss:
             loss_clf = loss_clf + self.loss_fn(dot_sim, target_clf)
-        
-        # loss_clf = self.loss_fn(dot_sim, target_cnst) #*5
         
         return loss_cnst, cos_sim.sigmoid(), loss_clf, dot_sim.sigmoid(), candidates

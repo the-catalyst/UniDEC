@@ -69,33 +69,28 @@ class DocDataset(Dataset):
         return len(self.docs['input_ids'])
     
     def __getitem__(self, idx):
-        out = {'input_ids': self.docs['input_ids'][idx], 'attention_mask': self.docs['attention_mask'][idx], 'idx': idx}
-        return out
+        return idx 
     
-    @classmethod
     def collate_fn(self, batch):
-        collated = {}
-        ids = torch.stack([x['input_ids'] for x in batch])
-        att_mask = torch.stack([x['attention_mask'] for x in batch])
-        collated['docs'] = {'input_ids': ids, 'attention_mask': att_mask}
-        collated['indices'] = np.array([x['idx'] for x in batch])
+        collated = {'docs': None}
+        indices = np.array([x for x in batch])
+        collated['docs'] = {'input_ids': self.docs['input_ids'][indices], 'attention_mask': self.docs['attention_mask'][indices]}
+        collated['indices'] = indices
         
         return collated
 
-
-class XMLData(Dataset):
-    def __init__(self, X_docs, X_lbls, Y, params):
-        self.num_labels = Y.shape[1]
-        self.X_docs, self.X_lbls, self.Y_lbls, self.Y_docs = X_docs, X_lbls, Y, Y.transpose().tocsr()
-        self.freq = np.sum(Y, axis=1).A.squeeze()
-        filter_file = os.path.join(params.data_path, 'filter_labels_test.txt')
+class XMLTestDataset(DocDataset):
+    def __init__(self, docs, XY, data_path):
+        super(XMLTestDataset, self).__init__(docs)
+        
+        self.test_labels = [torch.from_numpy(x) for x in np.split(XY.indices, XY.indptr[1:-1])]
+        
+        filter_file = os.path.join(data_path, 'filter_labels_test.txt')
 
         if os.path.exists(filter_file):
             filter_test = np.loadtxt(filter_file).astype(np.int64)
-            # self.filter_test = torch.from_numpy(filter_test.astype(np.int64)) 
-            rows, cols = filter_test[:, 0], filter_test[:, 1]
-            data = [1]*filter_test.shape[0]
-            filter_test = sp.csr_matrix((data, (rows, cols)), shape=(self.Y_lbls.shape[0], self.num_labels))
+            rows, cols, data = filter_test[:, 0], filter_test[:, 1], [1]*filter_test.shape[0]
+            filter_test = sp.csr_matrix((data, (rows, cols)), shape=(XY.shape[0], XY.shape[1]))
 
             self.filter_test = {}
             for i in range(filter_test.shape[0]):
@@ -105,50 +100,12 @@ class XMLData(Dataset):
         else:
             print("Filter test file not found in the dataset folder.")
 
-    def collate_fn(self, batch):
-        collated = {'docs': None, 'clf': {'lbls': None}}
-        
-        for i, b in enumerate(zip(*batch)):
-            if i == 0:
-                key = 'docs' 
-                ids = torch.stack([x['input_ids'].squeeze() for x in b])
-                att_mask = torch.stack([x['attention_mask'].squeeze() for x in b])
-
-                truncate = torch.sum(att_mask, dim = 1).max()
-                ids, att_mask = ids[:, :truncate], att_mask[:, :truncate]
-
-                collated[key] = {'input_ids': ids, 'attention_mask': att_mask}
-            
-            elif i == 1:
-                collated['clf']['lbls'] = b
-
-            elif i == 2:
-                collated['indices'] = torch.tensor(b)
-            
-        return collated
-
-    def __getitem__(self, idx):
-        """Get a label at index"""
-        batch = [] # X_doc, lbl_indices, X_lbl, clusters
-        
-        batch.append({'input_ids': self.X_docs['input_ids'][idx], 'attention_mask': self.X_docs['attention_mask'][idx]})
-        batch.append(torch.from_numpy(self.Y_lbls[idx].indices).long())
-        batch.append(idx)
-        
-        return batch
-    
-    def __len__(self):
-        return len(self.X_docs['input_ids'])
-
 
 class QCDataset(Dataset):
     def __init__(self, docs, lbls, XY, params):
         self.docs = docs
         self.lbls = lbls
         self.XY = XY
-        self.num_labels = self.XY.shape[1]
-        self.max_len = self.docs['input_ids'].shape[1]
-        self.max_lbl_len = self.lbls['input_ids'].shape[1]
         if params.num_negs > 0:
             self.negatives_file = params.model_dir + '/hard_negatives.npy'
             if os.path.exists(self.negatives_file):
@@ -159,8 +116,6 @@ class QCDataset(Dataset):
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), -0.5)
         self.label_pool_size = params.label_pool_size
         self.neg_pool_size = (params.num_negs * params.cl_update)
-        self.add_all_pos = params.add_all_pos
-        self.fill_batch = params.fill_batch
     
     def __len__(self):
         return self.XY.shape[0]
@@ -175,13 +130,11 @@ class QCDataset(Dataset):
             neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
             
             try:
-                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool])) 
+                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=False) 
             except: 
                 neg_lbls = np.random.choice(neg_pool, self.num_negs)
 
-            # lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
         else:
-            # neg_pool = []
             neg_lbls = np.array([])
 
         out = {'doc_idx': doc_idx, 'pos_lbls': labels, 'neg_lbls': neg_lbls, 'sel_pos_lbls': sel_pos_lbls}
@@ -202,23 +155,24 @@ class QCDataset(Dataset):
             pos_impt = np.argsort(-batch_stats)
             batch_labels = batch_labels[pos_impt][:batch_gap]
         
-        elif batch_gap > 100:
-            if hasattr(self, 'negatives'):
-                neg_batch_lbls, neg_stats = np.unique(np.concatenate([x['neg_lbls'] for x in batch], axis = None), return_counts = True)
-                neg_mask = np.isin(neg_batch_lbls, batch_labels, invert=True)
-                neg_batch_lbls, neg_stats = neg_batch_lbls[neg_mask], neg_stats[neg_mask]
-                if len(neg_batch_lbls) > batch_gap:
-                    neg_impt = np.argsort(-neg_stats)
-                    neg_batch_lbls = neg_batch_lbls[neg_impt][:batch_gap]
-                batch_labels = np.concatenate((batch_labels, neg_batch_lbls))
+        elif hasattr(self, 'negatives') and batch_gap > 100:
+            neg_batch_lbls, neg_stats = np.unique(np.concatenate([x['neg_lbls'] for x in batch], axis = None), return_counts = True)
+            neg_mask = np.isin(neg_batch_lbls, batch_labels, invert=True)
+            neg_batch_lbls, neg_stats = neg_batch_lbls[neg_mask], neg_stats[neg_mask]
+            if len(neg_batch_lbls) > batch_gap:
+                neg_impt = np.argsort(-neg_stats)
+                neg_batch_lbls = neg_batch_lbls[neg_impt][:batch_gap]
+            batch_labels = np.concatenate((batch_labels, neg_batch_lbls))
 
-            else:
-                all_pos_lbls, all_pos_stats = np.unique(np.concatenate([x['pos_lbls'] for x in batch], axis = None), return_counts = True)
-                pos_mask = np.isin(all_pos_lbls, batch_labels, invert=True)
-                all_pos_lbls, all_pos_stats = all_pos_lbls[pos_mask], all_pos_stats[pos_mask]
-                pos_impt = np.argsort(-all_pos_stats)
-                extra_pos_lbls = all_pos_lbls[pos_impt][:batch_gap]
-                batch_labels = np.concatenate((batch_labels, extra_pos_lbls))
+        batch_gap = self.label_pool_size - len(batch_labels)
+
+        if batch_gap > 100:
+            all_pos_lbls, all_pos_stats = np.unique(np.concatenate([x['pos_lbls'] for x in batch], axis = None), return_counts = True)
+            pos_mask = np.isin(all_pos_lbls, batch_labels, invert=True)
+            all_pos_lbls, all_pos_stats = all_pos_lbls[pos_mask], all_pos_stats[pos_mask]
+            pos_impt = np.argsort(-all_pos_stats)
+            extra_pos_lbls = all_pos_lbls[pos_impt][:batch_gap]
+            batch_labels = np.concatenate((batch_labels, extra_pos_lbls))
 
         target_cnst = np.zeros((len(batch_docs), len(batch_labels)), dtype=np.float32)
 
@@ -245,27 +199,3 @@ class QCDataset(Dataset):
         collated['lbls'] = {'input_ids': lbl_ii, 'attention_mask': lbl_am}
 
         return collated
-
-#     def __len__(self):
-#         return self.xy_pairs.shape[0]
-    
-#     def __getitem__(self, idx):
-#         doc_idx, lbl_idx = self.xy_pairs[idx]
-#         labels = self.XY[doc_idx].indices
-#         sel_kwds = np.random.choice(labels, self.num_pos) #, p=self.freq[labels]/np.sum(self.freq[labels]))
-#         lbl_2_idx = sel_kwds[0] if sel_kwds[0] != lbl_idx else sel_kwds[1]
-
-#         lbl_idxs = np.array([lbl_idx, lbl_2_idx])
-#         if hasattr(self, 'negatives'):
-#             neg_mask = ~np.isin(self.negatives[doc_idx], labels)
-#             neg_pool = self.negatives[doc_idx][neg_mask]
-            
-#             neg_lbl_idxs = np.random.choice(neg_pool, self.num_negs, replace=False) #, p=self.freq[neg_pool]/np.sum(self.freq[neg_pool]))
-#             lbl_idxs = np.concatenate((lbl_idxs, neg_lbl_idxs))
-
-#         out = {
-#                 'docs': {'input_ids': self.docs['input_ids'][doc_idx], 'attention_mask': self.docs['attention_mask'][doc_idx]}, 
-#                 'lbls': {'input_ids': self.lbls['input_ids'][lbl_idxs], 'attention_mask': self.lbls['attention_mask'][lbl_idxs]},
-#                 'target': {'sel_lbl': lbl_idxs, 'pos_lbls': labels}
-#               }
-#         return out

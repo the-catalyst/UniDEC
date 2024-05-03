@@ -1,3 +1,3 @@
 from .SupConDR import SupConDR
-from .SupConXML import SupConXML
+from .UniDEC import UniDEC
 from .anns import *

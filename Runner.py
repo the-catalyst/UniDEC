@@ -37,13 +37,11 @@ class Runner:
         self.loss_lambda = params.loss_lambda
         self.hard_min_negs = params.num_negs > 0
         self.latest_anns_ep = 0
-        self.add_all_pos = params.add_all_pos
         self.update_pos = params.update_pos
         self.label_pool_size = params.label_pool_size
 
         # self.logger = self.logger.basicConfig(level=self.logger.INFO, filename=f"{params.model_dir}.log", filemode="a+", main_process_only=True)
-        self.logger = get_logger(name=f"{params.model_dir}.log", log_level="INFO")
-        print(f"{params.model_dir}.log")
+        self.logger = get_logger(name=f"{params.version}.log", log_level="INFO")
     
         self.tree_depth = int(math.log(self.num_train/params.batch_size, 2))
         
@@ -72,25 +70,24 @@ class Runner:
         
         gc.collect()
         torch.cuda.empty_cache()
-        self.accelerator.free_memory()
         self.accelerator.wait_for_everyone()
         self.train_dl.dataset.reload_negatives()
         
         return doc_embs
 
 
-    def update_clustered_batches(self, model, epoch, model_dir, cl_start, cl_update, embs = None, force_rebatch = False):
+    def update_clustered_batches(self, model, epoch, cl_start, cl_update, embs = None, force_rebatch = False):
         if epoch >= cl_start:
             if (epoch - cl_start) % cl_update == 0 or force_rebatch == True:
                 if embs is None:
-                    self.accelerator.print(f'Started creating updated label text embeddings at {time.ctime()}')
+                    self.accelerator.print(f'Started creating updated query text embeddings at {time.ctime()}')
                     torch.cuda.empty_cache()
                     embs = model.get_dataset_embeddings(self.doc_dl, tqdm_disable = not self.accelerator.is_main_process)
                     self.accelerator.print(f'Query embeddings created at {time.ctime()}')
                 
                 if self.accelerator.is_main_process:
                     self.cluster_mat = cluster_dense_embs(embs, embs.device, tree_depth=self.tree_depth).tocsr()
-                    sp.save_npz(f'{model_dir}/cluster_mat.npz', self.cluster_mat)
+                    sp.save_npz(f'{self.model_dir}/cluster_mat.npz', self.cluster_mat)
                 
                 embs = embs.detach().cpu().numpy()
                 del embs
@@ -159,10 +156,10 @@ class Runner:
 
             if self.num_proc > 1:
                 batch = self.process_batch_for_multi_GPU_train(batch)
-            else:
-                batch['docs'] = send_to_device(batch['docs'], self.DEVICE)
-                batch['lbls'] = send_to_device(batch['lbls'], self.DEVICE)
-                batch['target']['target_cnst'] = batch['target']['target_cnst'].to(self.DEVICE)
+            # else:
+            #     batch['docs'] = send_to_device(batch['docs'], self.DEVICE)
+            #     batch['lbls'] = send_to_device(batch['lbls'], self.DEVICE)
+            #     batch['target']['target_cnst'] = batch['target']['target_cnst'].to(self.DEVICE)
 
             if self.accelerator.is_main_process:
                 target = batch['target']
@@ -189,7 +186,7 @@ class Runner:
 
                 if probs_cos is not None and probs_cos.shape[1] >= self.top_k:
                     preds_cos = torch.topk(probs_cos, self.top_k)[1].to('cpu')
-                    preds_cos = target['cnst_labels'][preds_cos] #.detach().cpu()
+                    preds_cos = target['cnst_labels'][preds_cos].detach().cpu()
                     self.predict(preds_cos, target['lbls'], self.cos_score)
 
                 if probs_dot is not None:
@@ -200,12 +197,12 @@ class Runner:
             self.accelerator.wait_for_everyone()
 
         if self.accelerator.is_main_process:
-            train_loss_clf /= self.num_train_dl
-            train_loss_cnst /= self.num_train_dl
+            train_loss_clf /= self.steps_per_epoch
+            train_loss_cnst /= self.steps_per_epoch
 
             print(f"Epoch: {epoch}, LR: {[round(x, 6) for x in self.scheduler.get_last_lr()]},  Contr Loss:  {train_loss_cnst:.4f}, Classif Loss: {train_loss_clf:.4f}")
-            print(f'Labels/Doc: {(lf/self.num_train_dl):.2f}, Labels/Batch: {(df//self.num_train_dl)}')
-            self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.num_train_dl):.2f}, Avg. Labels/batch: {(df/self.num_train_dl):.2f}", main_process_only=True)
+            print(f'Labels/Doc: {(lf/self.steps_per_epoch):.2f}, Labels/Batch: {(df//self.steps_per_epoch)}')
+            self.logger.info(f"Epoch: {epoch}, Contr Loss:  {train_loss_cnst:.4f}, Avg. Labels/Doc: {(lf/self.steps_per_epoch):.2f}, Avg. Labels/batch: {(df/self.steps_per_epoch):.2f}", main_process_only=True)
 
             prec = self.cos_score.detach().cpu().numpy() * 100.0 / (self.num_train * np.arange(1, self.top_k+1))
             print(f'ANNS Training Scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}')
@@ -219,16 +216,14 @@ class Runner:
         self.accelerator.wait_for_everyone()
 
 
-    def initialize_model(self, model, params, steps_per_epoch):
-        model_path = os.path.join(params.model_dir, params.load_model)
+    def initialize_model(self, model, params):
+        model_path = os.path.join(self.model_dir, params.load_model)
         self.accelerator.print(f'loading model from {model_path}')
         self.logger.info(f'loading model from {model_path}', main_process_only=True)
 
         self.accelerator.load_state(model_path)
-        if hasattr(model.module.anns, 'anns'):
-            print("ANNS being loaded")
-        # init = math.ceil(self.scheduler.state_dict()['last_epoch']/steps_per_epoch)
-        init = 67
+        init = math.ceil(self.scheduler.state_dict()['last_epoch']/self.steps_per_epoch)
+        # init = 15
 
         if params.test:
             self.evaluate(model.module, params, init)
@@ -244,7 +239,7 @@ class Runner:
         if params.re_hnm:
             doc_embs = self.create_hard_negatives(model.module, init)
 
-        self.update_clustered_batches(model.module, init, params.model_dir, params.cl_start, params.cl_update, doc_embs, params.rebatch)
+        self.update_clustered_batches(model.module, init, params.cl_start, params.cl_update, doc_embs, params.rebatch)
         del doc_embs
 
         return init
@@ -258,25 +253,21 @@ class Runner:
         self.accelerator.print(pattern + str(params) + '\n' + pattern)
         self.logger.info(pattern + str(params) + '\n' + pattern, main_process_only=True)
         
-        model = model.to(self.DEVICE)
         self.optimizer = AdamW(model.dense_grouped_params, lr=params.lr)
         self.steps_per_epoch = len(self.train_dl)
-
-        # self.train_dl, self.scheduler = self.accelerator.prepare(self.train_dl, self.scheduler)
-        model, self.optimizer = self.accelerator.prepare(model, self.optimizer)
-        self.test_dl, self.doc_dl, self.label_dl = self.accelerator.prepare(self.test_dl, self.doc_dl, self.label_dl)
-        self.num_train_dl = len(self.train_dl)
-        
         init, last_batch = 0, -1
-
-        if len(params.load_model):
-            init = self.initialize_model(model, params, self.steps_per_epoch)
-            last_batch = init * self.num_train_dl
-
         self.scheduler = get_linear_schedule_with_warmup(self.optimizer, 
                                                 num_warmup_steps = 3*self.steps_per_epoch, last_epoch=last_batch,
                                                 num_training_steps=params.num_epochs*self.steps_per_epoch)
 
+        model, self.optimizer, self.scheduler = self.accelerator.prepare(model, self.optimizer, self.scheduler)
+
+        self.train_dl, self.test_dl, self.doc_dl, self.label_dl = self.accelerator.prepare(self.train_dl, self.test_dl, self.doc_dl, self.label_dl)
+
+        if len(params.load_model):
+            init = self.initialize_model(model, params)
+            # last_batch = init * self.steps_per_epoch
+        
         cl_start, cl_update = params.cl_start, params.cl_update
 
         if params.score_fusion:
@@ -288,14 +279,13 @@ class Runner:
         for epoch in range(init + 1, params.num_epochs + 1):    
             gc.collect()
             torch.cuda.empty_cache()
-            self.accelerator.free_memory()
 
             self.fit_one_epoch(model.module, epoch)
 
-            self.accelerator.save_state(params.model_dir + f'/model_latest.pth')
+            self.accelerator.save_state(f'{params.model_dir}/model_latest.pth')
 
             if epoch == cl_start:
-                self.accelerator.save_state(params.model_dir + f'/model_{cl_start}.pth')
+                self.accelerator.save_state(f'{params.model_dir}/model_{cl_start}.pth')
                 if self.update_pos != -1:
                     self.accelerator.print(f"\nUpdating number of sampled positive to {self.update_pos}.\n")
                     self.train_dl.dataset.num_pos = self.update_pos
@@ -310,10 +300,10 @@ class Runner:
                     if self.accelerator.is_main_process:          
                         del model.module.anns.anns
                 
-                self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update, doc_embs)                
+                self.update_clustered_batches(model.module, epoch, cl_start, cl_update, doc_embs)                
                 del doc_embs            
             else:
-                self.update_clustered_batches(model.module, epoch, params.model_dir, cl_start, cl_update)
+                self.update_clustered_batches(model.module, epoch, cl_start, cl_update)
 
 
     # def evaluate_decision_tree(self, model, params):    
@@ -361,8 +351,10 @@ class Runner:
         if self.accelerator.is_main_process:
             ##Get Classifier Label Embeddings
             if test_clf_embs is not None:
-                lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
-                # lbl_clf_embs = model.ext_classif_embed.weight[:-1].data.detach()
+                if params.only_bce_loss:
+                    lbl_clf_embs = model.ext_classif_embed.weight[:-1].data.detach()
+                else:
+                    lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())
             
                 ##Concat Embeddings
                 lbl_embs = torch.hstack((lbl_enc_embs, lbl_clf_embs))
@@ -422,26 +414,11 @@ class Runner:
             preds = candidates[np.arange(preds.shape[0]).reshape(-1, 1), preds]
 
             # https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
-            Y = self.test_dl.dataset.Y_lbls
-            test_labels = [torch.from_numpy(x) for x in np.split(Y.indices, Y.indptr[1:-1])]
+            test_labels = self.test_dl.dataset.test_labels
             self.predict(preds, test_labels, self.extreme_count, self.num, self.den)
 
             prec = self.extreme_count * 100.0 / (self.num_test * torch.arange(1, self.top_k+1))
             psp = (self.num * 100 / self.den)
 
-            self.accelerator.print(f"Test with {inference} scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}, PSP@1: {psp[0]:.2f}, PSP@3: {psp[2]:.2f}, PSP@5: {psp[4]:.2f}\n")
-            self.logger.info(f"Test with {inference} scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}, PSP@1: {psp[0]:.2f}, PSP@3: {psp[2]:.2f}, PSP@5: {psp[4]:.2f}\n", main_process_only=True)
-        
-# Ref: https://stackoverflow.com/questions/67870579/rowwise-numpy-isin-for-2d-arrays
-    
-            # if self.num_proc > 1:
-        #     df = torch.tensor(df).to(self.DEVICE)
-        #     self.cos_score = self.cos_score.to(self.DEVICE)
-        #     self.dot_score = self.dot_score.to(self.DEVICE)
-        #     dist.all_reduce(train_loss_cnst, op=dist.ReduceOp.AVG)
-        #     dist.all_reduce(train_loss_clf, op=dist.ReduceOp.AVG)
-        #     dist.all_reduce(lf, op=dist.ReduceOp.AVG)
-        #     dist.all_reduce(df, op=dist.ReduceOp.AVG)
-        #     dist.all_reduce(self.cos_score, op=dist.ReduceOp.SUM)
-        #     dist.all_reduce(self.dot_score, op=dist.ReduceOp.SUM)
-
+            self.accelerator.print(f"{inference} scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}, PSP@1: {psp[0]:.2f}, PSP@3: {psp[2]:.2f}, PSP@5: {psp[4]:.2f}\n")
+            self.logger.info(f"{inference} scores: P@1: {prec[0]:.2f}, P@3: {prec[2]:.2f}, P@5: {prec[4]:.2f}, PSP@1: {psp[0]:.2f}, PSP@3: {psp[2]:.2f}, PSP@5: {psp[4]:.2f}\n", main_process_only=True)
