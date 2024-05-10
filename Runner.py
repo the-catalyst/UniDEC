@@ -34,7 +34,7 @@ class Runner:
         self.cluster_mat = query_clustering[2]
         if hasattr(self.test_dl.dataset, 'filter_test'):
             self.filter_test = self.test_dl.dataset.filter_test
-        self.loss_lambda = params.loss_lambda
+        self.loss_lambda = -1 if (params.encoder == "SupConDR" and not params.add_dual_loss) else params.loss_lambda
         self.hard_min_negs = params.num_negs > 0
         self.latest_anns_ep = 0
         self.update_pos = params.update_pos
@@ -351,7 +351,7 @@ class Runner:
         if self.accelerator.is_main_process:
             ##Get Classifier Label Embeddings
             if test_clf_embs is not None:
-                if params.only_bce_loss:
+                if params.CLF_loss == 'bce':
                     lbl_clf_embs = model.ext_classif_embed.weight[:-1].data.detach()
                 else:
                     lbl_clf_embs = F.normalize(model.ext_classif_embed.weight[:-1].data.detach())

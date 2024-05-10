@@ -24,7 +24,9 @@ class SupConDR(nn.Module):
         self.contrastive_dims = params.contrastive_dims
         self.temp = nn.Parameter(torch.tensor(params.temp)) 
         self.init_classifiers()
-        self.bal = params.bal
+        self.loss_crit = params.DE_loss
+
+        self.add_dual_loss = params.add_dual_loss
 
         print(f"Using temp = {self.temp.item()} for this model training.")
 
@@ -73,22 +75,37 @@ class SupConDR(nn.Module):
             return cnst_embeddings, None    
         return cnst_embeddings 
 
-    def compute_supcon_loss(self, cos_sim, target):
-        if self.bal:            
-            num_pos = target.sum(-1)
+    def compute_loss(self, sim, target, loss_crit):
+        num_pos = target.sum(-1)
+        
+        if loss_crit == 'balanced-supcon':            
             target_mask_pos = target/num_pos[..., None]
             denom_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
             
-            denom_val = (torch.exp(cos_sim) * denom_mask).sum(-1)            
-            log_probs = cos_sim - torch.log(denom_val)[..., None]
+            denom_val = (torch.exp(sim) * denom_mask).sum(-1)            
+            log_probs = sim - torch.log(denom_val)[..., None]
 
             soft_logits = (target * log_probs).sum(dim=-1) 
             loss = - (soft_logits/num_pos).mean()
 
-        else:
-            exp_sim = F.log_softmax(cos_sim, dim=-1) 
+        elif loss_crit == 'decoupled-supcon':
+            pos_rows, pos_cols = torch.nonzero(target, as_tuple=True)
+            sim_pos = sim[pos_rows, pos_cols]
+            sim[pos_rows, pos_cols] = -100.0
+
+            log_denom = sim.logsumexp(1)
+            log_denom = torch.logaddexp(log_denom[pos_rows], sim_pos)
+
+            log_prob = sim_pos - log_denom
+            loss = -(log_prob / num_pos[pos_rows]).sum() / sim.shape[0]
+
+        elif loss_crit == 'supcon':
+            exp_sim = F.log_softmax(sim, dim=-1) 
             soft_logits = (target * exp_sim).sum(dim=-1)             
-            loss = - (soft_logits/target.sum(-1)).mean()
+            loss = - (soft_logits/num_pos).mean()
+        
+        else:
+            raise ValueError(f"{loss_crit} loss not implemented")
         
         return loss
 
@@ -113,7 +130,13 @@ class SupConDR(nn.Module):
             lbl_embs = global_lbl_embs
 
         cos_sim = (doc_embs @ lbl_embs.T)*self.temp
-        loss_doc = self.compute_supcon_loss(cos_sim, target)
-        loss_lbl = self.compute_supcon_loss(cos_sim.T[pos_lbl_idx], target.T[pos_lbl_idx])
+        
+        loss_doc = self.compute_loss(cos_sim, target, self.loss_crit)
+        
+        if self.add_dual_loss:
+            loss_lbl = self.compute_loss(cos_sim.T[pos_lbl_idx], target.T[pos_lbl_idx], self.loss_crit)
+        else:
+            loss_lbl = torch.tensor(0.).to(self.device)
+
         
         return loss_doc, cos_sim.sigmoid(), loss_lbl, None, None

@@ -101,7 +101,7 @@ if __name__ == '__main__':
     # ------------------------ Params -------------------------------------------------------------------------------
     parser = argparse.ArgumentParser()
     
-    parser.add_argument('--data-dir', type=str, default="./../Datasets/", help='data directory')
+    parser.add_argument('--data-dir', type=str, default="/nfs/data/skharbanda/", help='data directory')
     parser.add_argument('--ds', dest='dataset', type=str, default="LF-AmazonTitles-131K", help='dataset name')
     parser.add_argument('--version', type=str, default='', help='model name')
     parser.add_argument('--lm', dest='load_model', type=str, default="", help='model to load')
@@ -121,10 +121,12 @@ if __name__ == '__main__':
 
     parser.add_argument('--score-fusion', action='store_true')
     parser.add_argument('--fill-batch', action='store_true')
-    parser.add_argument('--bal', action='store_true')
+    parser.add_argument('--DE-loss', default='supcon')
+    parser.add_argument('--CLF-loss', default=None)
+    parser.add_argument('--add-dual-loss', action='store_true')
+    parser.add_argument('--add-dual-clf-loss', action='store_true')
     parser.add_argument('--create-data', action='store_true', help='Create Data or load data')
     parser.add_argument('--shortlist-size', type=int, default = 100, help = 'ANNS Shortlist Size')
-    parser.add_argument('--batch-on-labels', action='store_true')
 
     #In-batch Clustering params
     parser.add_argument('--num-pos', type=int, default = 3)
@@ -132,7 +134,6 @@ if __name__ == '__main__':
     parser.add_argument('--num-negs', type=int, default = 6)
     parser.add_argument('--rebatch', action = 'store_true')
     parser.add_argument('--re-hnm', action = 'store_true')
-    parser.add_argument('--only-bce-loss', action = 'store_true')
     parser.add_argument('--add-bce-loss', action = 'store_true')
     parser.add_argument('--label-pool-size', type=int, default=4000, help='Learning Rate')
 
