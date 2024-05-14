@@ -116,6 +116,7 @@ class QCDataset(Dataset):
         self.freq = np.power(np.sum(XY, axis=1).A.squeeze(), -0.5)
         self.label_pool_size = params.label_pool_size
         self.neg_pool_size = (params.num_negs * params.cl_update)
+        self.min_batch_gap = params.fill_batch_gap
     
     def __len__(self):
         return self.XY.shape[0]
@@ -166,7 +167,7 @@ class QCDataset(Dataset):
 
         batch_gap = self.label_pool_size - len(batch_labels)
 
-        if batch_gap > 100:
+        if batch_gap > self.min_batch_gap:
             all_pos_lbls, all_pos_stats = np.unique(np.concatenate([x['pos_lbls'] for x in batch], axis = None), return_counts = True)
             pos_mask = np.isin(all_pos_lbls, batch_labels, invert=True)
             all_pos_lbls, all_pos_stats = all_pos_lbls[pos_mask], all_pos_stats[pos_mask]

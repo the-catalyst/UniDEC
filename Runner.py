@@ -12,6 +12,7 @@ from accelerate.utils import broadcast, send_to_device
 from transformers import AdamW, get_linear_schedule_with_warmup
 from dense_clustering import cluster_dense_embs
 from accelerate.logging import get_logger
+import bitsandbytes as bnb
 
 class Runner:
     def __init__(self, dataloaders, accelerator, inv_prop, query_clustering, params, top_k=5):
@@ -253,12 +254,16 @@ class Runner:
         self.accelerator.print(pattern + str(params) + '\n' + pattern)
         self.logger.info(pattern + str(params) + '\n' + pattern, main_process_only=True)
         
-        self.optimizer = AdamW(model.dense_grouped_params, lr=params.lr)
+        if params.pre_trained_model == 'phi3':
+            self.optimizer = bnb.optim.AdamW8bit(model.dense_grouped_params, lr=params.lr, optim_bits=8)
+        else:
+            self.optimizer = AdamW(model.dense_grouped_params, lr=params.lr)
+        
         self.steps_per_epoch = len(self.train_dl)
         init, last_batch = 0, -1
-        self.scheduler = get_linear_schedule_with_warmup(self.optimizer, 
-                                                num_warmup_steps = 3*self.steps_per_epoch, last_epoch=last_batch,
-                                                num_training_steps=params.num_epochs*self.steps_per_epoch)
+        self.scheduler = get_linear_schedule_with_warmup(self.optimizer, last_epoch=last_batch,
+                                                num_training_steps=params.num_epochs*self.steps_per_epoch,
+                                                num_warmup_steps = 3*self.steps_per_epoch)
 
         model, self.optimizer, self.scheduler = self.accelerator.prepare(model, self.optimizer, self.scheduler)
 

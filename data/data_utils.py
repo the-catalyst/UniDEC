@@ -18,7 +18,7 @@ import re
 import torch
 # from nltk.corpus import stopwords
 # cachedStopWords = stopwords.words("english")
-
+tokenizers = {'distilbert': "sentence-transformers/msmarco-distilbert-base-v4", 'phi3': "microsoft/Phi-3-mini-128k-instruct"}
 def encode(sent, params):
     if isinstance(sent, list):
         sent = ' '.join(sent)
@@ -29,7 +29,7 @@ def create_data(args):
     trn_sents, tst_sents, lbl_feats, inv_prop = load_short_data_raw(args) if 'Titles' in args.dataset else load_long_data_raw(args)
     global tokenizer
     # tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased", cache_dir = '/scratch/project_2001083/devaansh/hunggingface_extra_cache')
-    tokenizer = AutoTokenizer.from_pretrained("sentence-transformers/msmarco-distilbert-base-v4", cache_dir = '/scratch/project_2001083/devaansh/hunggingface_extra_cache')
+    tokenizer = AutoTokenizer.from_pretrained(tokenizers[args.pre_trained_model], cache_dir = '/scratch/project_2001083/devaansh/hunggingface_extra_cache')
     X_trn, X_tst, X_lbl = {'input_ids': [], 'attention_mask': []}, {'input_ids': [], 'attention_mask': []}, {'input_ids': [], 'attention_mask': []}
     for i, sent in enumerate(tqdm(trn_sents, desc = 'Tokenizing train data')):
         encoded = encode(sent, args)
@@ -105,18 +105,19 @@ def load_short_data_raw(args):
     trn_data, trn_labels = [], []
     tst_data, tst_labels = [], []
     lbl_data = []
-    with open(os.path.join(args.data_path, 'trn.json')) as fin:
+    raw_data_path = os.path.join(args.data_path, 'raw')
+    with open(os.path.join(raw_data_path, 'trn.json')) as fin:
         for info in tqdm(fin.readlines(), desc='Reading training data'):
             info = json.loads(info)
-            trn_data.append(json.loads(info)['title'])
+            trn_data.append(info['title'])
             trn_labels.append(np.array(info['target_ind']))
 
-    with open(os.path.join(args.data_path, 'tst.json'), 'r') as fin:
+    with open(os.path.join(raw_data_path, 'tst.json'), 'r') as fin:
         for info in tqdm(fin.readlines(), desc='Reading testing data'):
             info = json.loads(info)
             tst_data.append(info['title'])
 
-    with open(os.path.join(args.data_path, 'lbl.json'), 'r') as fin:
+    with open(os.path.join(raw_data_path, 'lbl.json'), 'r') as fin:
         for info in tqdm(fin.readlines(), desc='Reading labels data'):
             info = json.loads(info)
             lbl_data.append(info['title'])

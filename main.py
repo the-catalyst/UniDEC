@@ -12,8 +12,10 @@ from accelerate.utils import set_seed, ProjectConfiguration
 from data.data_utils import *
 from data.XMLDataset import *
 import Runner
+import Runner_multiGPU 
 from models.SupConDR import SupConDR
 from models.UniDEC import UniDEC
+from models.llm import LLM
 from dense_clustering import cluster_dense_embs
 import torch.multiprocessing
 torch.multiprocessing.set_sharing_strategy('file_system')
@@ -22,7 +24,6 @@ def main(params):
 
     ddp_handler = DistributedDataParallelKwargs(find_unused_parameters=True)
     accelerator = Accelerator(kwargs_handlers=[ddp_handler], even_batches=False, mixed_precision='bf16')
-    
     
     params.model_dir = os.path.join(os.getcwd(), 'models', params.encoder, params.dataset, params.version)
     if not os.path.exists(params.model_dir):
@@ -90,7 +91,10 @@ def main(params):
 
     model = globals()[params.encoder](params)
 
-    runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, [train_order, train_bs, cluster_mat], params)
+    if params.num_proc > 1:
+        runner = Runner_multiGPU.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, [train_order, train_bs, cluster_mat], params)    
+    else:
+        runner = Runner.Runner([train_dl, test_dl, label_dl, doc_dl], accelerator, inv_prop, [train_order, train_bs, cluster_mat], params)
     runner.train(model, params) 
     # accelerator.terminate_process
 
@@ -136,6 +140,7 @@ if __name__ == '__main__':
     parser.add_argument('--re-hnm', action = 'store_true')
     parser.add_argument('--add-bce-loss', action = 'store_true')
     parser.add_argument('--label-pool-size', type=int, default=4000, help='Learning Rate')
+    parser.add_argument('--fill-batch-gap', type=int, default=100, help='Learning Rate')
 
     parser.add_argument('--cl-start', type=int, default=5, help='Epoch to start using in-batch clustering')
     parser.add_argument('--cl-update', type=int, default=5, help='Num epochs between in-batch reclustering')
