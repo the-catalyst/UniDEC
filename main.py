@@ -83,7 +83,8 @@ def main(params):
     test_dl = DataLoader(dataset = test_ds, batch_size=4*params.batch_size, shuffle=False, 
                                 num_workers=4, collate_fn=test_ds.collate_fn, pin_memory=True)
 
-    label_dl = DataLoader(dataset = label_ds, batch_size=8192, shuffle=False, 
+    label_bs = 8192 if params.pre_trained_model != "phi3" else 512
+    label_dl = DataLoader(dataset = label_ds, batch_size=label_bs, shuffle=False, 
                                 num_workers=4, collate_fn=label_ds.collate_fn, pin_memory=True)
     
     doc_dl = DataLoader(dataset = doc_ds, batch_size=4*params.batch_size, shuffle=False, 
@@ -112,7 +113,7 @@ if __name__ == '__main__':
     parser.add_argument('--test', action='store_true', help='Testing mode or training mode')
     parser.add_argument('--seed', type=int, default=29)
 
-    parser.add_argument('--encoder', type=str, default='SupConXML') 
+    parser.add_argument('--encoder', type=str, default='UniDEC') 
     parser.add_argument('--pre-trained-model', type=str, default='distilbert')
     parser.add_argument('--hd', dest='hidden_dims', type=int, default=384, help='hidden layer dimension')
     parser.add_argument('--cd', dest='contrastive_dims', type=int, default=384, help='contrastive dimension')

@@ -36,8 +36,8 @@ class LLM(nn.Module):
 		self.tokenizer = AutoTokenizer.from_pretrained('microsoft/Phi-3-mini-4k-instruct')
 		self.tokenizer.pad_token = self.tokenizer.eos_token
 		config = LoraConfig(
-			r=16,
-			lora_alpha=24,
+			r=24,
+			lora_alpha=36,
 			lora_dropout=0.1,
 			bias="none",
 			target_modules=['qkv_proj', 'o_proj', 'gate_up_proj', 'down_proj'],
@@ -66,7 +66,7 @@ class LLM(nn.Module):
 		
 		self.dense_grouped_params = [
 			{'params': [*self.model.parameters()], 'lr': lr},
-			{'params': [*self.cnst_head[0].parameters()], 'lr': lr*2},
+			{'params': [*self.cnst_head[0].parameters()], 'lr': lr*10},
 		]
 
 	def state_dict(self):
@@ -77,22 +77,22 @@ class LLM(nn.Module):
 		return state
 	
 	def init_classifiers(self):
-		self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims), nn.Tanh(), nn.Dropout(0.1))
+		self.cnst_head = nn.Sequential(nn.Linear(self.embed_dim, self.contrastive_dims).bfloat16(), nn.Tanh(), nn.Dropout(0.1))
 		nn.init.xavier_uniform_(self.cnst_head[0].weight)
 		nn.init.zeros_(self.cnst_head[0].bias)
 	
-	def load_state_dict(self, state_dict, strict):
+	def load_state_dict(self, state_dict, strict = False):
 		self.model.load_state_dict(state_dict, strict = strict)
 	
 	def get_dataset_embeddings(self, dataloader, is_doc=False, tqdm_disable=False):
 		cnst_embeddings = torch.zeros((len(dataloader.dataset), self.contrastive_dims)).float().cuda()
-		self.model.eval()
+		self.eval()
 		with torch.no_grad():
 			for batch in tqdm(dataloader, disable=tqdm_disable):
 				x = {k: v.cuda() for k, v in batch['docs'].items()}
 				cnst_emb = self.encode(x)
-				cnst_embeddings[batch["indices"]] = cnst_emb.detach()
-		self.model.train()
+				cnst_embeddings[batch["indices"]] = cnst_emb.detach().float()
+		self.train()
 
 		if self.num_proc > 1:
 			dist.all_reduce(cnst_embeddings, op=dist.ReduceOp.SUM)

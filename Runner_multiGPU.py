@@ -223,8 +223,8 @@ class Runner:
         self.logger.info(f'loading model from {model_path}', main_process_only=True)
 
         self.accelerator.load_state(model_path)
-        init = math.ceil(self.scheduler.state_dict()['last_epoch']/self.steps_per_epoch)
-        # init = 15
+        # init = math.ceil(self.scheduler.state_dict()['last_epoch']/self.steps_per_epoch)
+        init = 1
 
         if params.test:
             self.evaluate(model.module, params, init)

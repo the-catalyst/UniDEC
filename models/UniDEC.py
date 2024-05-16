@@ -89,7 +89,7 @@ class UniDEC(nn.Module):
         cnst_embeddings = torch.zeros((len(dataloader.dataset), self.contrastive_dims)).float().cuda()
         if is_doc:
             clf_embeddings = torch.zeros((len(dataloader.dataset), self.hidden_dims)).float().cuda()
-        self.bert.eval()
+        self.eval()
         with torch.no_grad():
             for batch in tqdm(dataloader, disable=tqdm_disable):
                 x = {k: v.cuda() for k, v in batch['docs'].items()}
@@ -99,7 +99,7 @@ class UniDEC(nn.Module):
                 else:
                     cnst_emb = self.encode(x)                
                 cnst_embeddings[batch["indices"]] = cnst_emb.detach()
-        self.bert.train()
+        self.train()
 
         if self.num_proc > 1:
             dist.all_reduce(cnst_embeddings, op=dist.ReduceOp.SUM)

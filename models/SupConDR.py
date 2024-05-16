@@ -60,13 +60,13 @@ class SupConDR(nn.Module):
 
     def get_dataset_embeddings(self, dataloader, is_doc=False, tqdm_disable=False):
         cnst_embeddings = torch.zeros((len(dataloader.dataset), self.contrastive_dims)).float().cuda()
-        self.bert.eval()
+        self.eval()
         with torch.no_grad():
             for batch in tqdm(dataloader, disable=tqdm_disable):
                 x = {k: v.cuda() for k, v in batch['docs'].items()}
                 cnst_emb = self.encode(x)
                 cnst_embeddings[batch["indices"]] = cnst_emb.detach()
-        self.bert.train()
+        self.train()
 
         if self.num_proc > 1:
             dist.all_reduce(cnst_embeddings, op=dist.ReduceOp.SUM)
