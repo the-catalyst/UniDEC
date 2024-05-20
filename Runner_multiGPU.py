@@ -224,7 +224,7 @@ class Runner:
 
         self.accelerator.load_state(model_path)
         # init = math.ceil(self.scheduler.state_dict()['last_epoch']/self.steps_per_epoch)
-        init = 1
+        init = 2
 
         if params.test:
             self.evaluate(model.module, params, init)
@@ -240,7 +240,7 @@ class Runner:
         if params.re_hnm:
             doc_embs = self.create_hard_negatives(model.module, init)
 
-        self.update_clustered_batches(model.module, init, params.cl_start, params.cl_update, doc_embs, params.rebatch)
+        # self.update_clustered_batches(model.module, init, params.cl_start, params.cl_update, doc_embs, params.rebatch)
         del doc_embs
 
         return init

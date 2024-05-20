@@ -156,7 +156,7 @@ class QCDataset(Dataset):
             pos_impt = np.argsort(-batch_stats)
             batch_labels = batch_labels[pos_impt][:batch_gap]
         
-        elif hasattr(self, 'negatives') and batch_gap > 100:
+        elif hasattr(self, 'negatives') and batch_gap > self.min_batch_gap:
             neg_batch_lbls, neg_stats = np.unique(np.concatenate([x['neg_lbls'] for x in batch], axis = None), return_counts = True)
             neg_mask = np.isin(neg_batch_lbls, batch_labels, invert=True)
             neg_batch_lbls, neg_stats = neg_batch_lbls[neg_mask], neg_stats[neg_mask]

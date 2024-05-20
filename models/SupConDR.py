@@ -91,9 +91,10 @@ class SupConDR(nn.Module):
         elif loss_crit == 'decoupled-supcon':
             pos_rows, pos_cols = torch.nonzero(target, as_tuple=True)
             sim_pos = sim[pos_rows, pos_cols]
-            sim[pos_rows, pos_cols] = -100.0
-
-            log_denom = sim.logsumexp(1)
+            
+            denom_sim = sim.clone()
+            denom_sim[pos_rows, pos_cols] = -100.0
+            log_denom = denom_sim.logsumexp(1)
             log_denom = torch.logaddexp(log_denom[pos_rows], sim_pos)
 
             log_prob = sim_pos - log_denom

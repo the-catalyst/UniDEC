@@ -141,7 +141,7 @@ if __name__ == '__main__':
     parser.add_argument('--re-hnm', action = 'store_true')
     parser.add_argument('--add-bce-loss', action = 'store_true')
     parser.add_argument('--label-pool-size', type=int, default=4000, help='Learning Rate')
-    parser.add_argument('--fill-batch-gap', type=int, default=100, help='Learning Rate')
+    parser.add_argument('--fill-batch-gap', type=int, default=100)
 
     parser.add_argument('--cl-start', type=int, default=5, help='Epoch to start using in-batch clustering')
     parser.add_argument('--cl-update', type=int, default=5, help='Num epochs between in-batch reclustering')
