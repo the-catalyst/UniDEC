@@ -1,12 +1,12 @@
 """
-Runner module for training and evaluating document embedding models.
+Trainer module for training and evaluating document embedding models.
 
 This module provides functionality for training and evaluating various document embedding
 models including UniDEC, SupConDR, and LLM. It supports both single and multi-GPU training
 using the accelerate library.
 
 Example:
-    >>> from Runner import Runner
+    >>> from trainer import Runner
     >>> runner = Runner(dataloaders, accelerator, inv_prop, query_clustering, params)
     >>> runner.train(model, params)
 """
@@ -28,6 +28,16 @@ from dense_clustering import cluster_dense_embs
 from accelerate.logging import get_logger
 import bitsandbytes as bnb
 from typing import Dict, List, Optional, Tuple, Union, Any
+from dataclasses import dataclass
+
+
+@dataclass
+class ClusteringConfig:
+    """Configuration for query clustering data."""
+    train_order: Optional[np.ndarray]
+    train_batch_sizes: Optional[np.ndarray]
+    cluster_matrix: Optional[sp.spmatrix]
+
 
 class Runner:
     """
@@ -54,7 +64,7 @@ class Runner:
         dataloaders: List[Any],
         accelerator: Accelerator,
         inv_prop: np.ndarray,
-        query_clustering: Tuple[np.ndarray, np.ndarray, sp.spmatrix],
+        clustering_config: ClusteringConfig,
         params: Any,
         top_k: int = 5
     ):
@@ -81,9 +91,9 @@ class Runner:
         self.inv_prop = torch.from_numpy(inv_prop.astype(np.float64))
         self.model_dir = params.model_dir
         self.shortlist_size = params.shortlist_size
-        self.train_order = query_clustering[0]
-        self.train_bs = query_clustering[1]
-        self.cluster_mat = query_clustering[2]
+        self.train_order = clustering_config.train_order
+        self.train_bs = clustering_config.train_batch_sizes
+        self.cluster_mat = clustering_config.cluster_matrix
         
         # Initialize training parameters
         self.loss_lambda = -1 if (params.encoder == "SupConDR" and not params.add_dual_loss) else params.loss_lambda

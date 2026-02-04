@@ -13,8 +13,8 @@ Example:
     >>> embeddings = model.encode(documents)
 """
 
-from .SupConDR import SupConDR
-from .UniDEC import UniDEC
+from .supcon import SupConDR
+from .unidec import UniDEC
 from .llm import LLM
 from .anns import FaissMIPSIndex, HNSW
 
