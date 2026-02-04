@@ -261,9 +261,9 @@ class QCDataset(Dataset):
             neg_pool = self.negatives[doc_idx][neg_mask][:self.neg_pool_size]
             
             try:
-                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=False) 
-            except: 
-                neg_lbls = np.random.choice(neg_pool, self.num_negs)
+                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=False)
+            except ValueError:  # Not enough samples for replace=False
+                neg_lbls = np.random.choice(neg_pool, self.num_negs, replace=True)
         else:
             neg_lbls = np.array([])
 

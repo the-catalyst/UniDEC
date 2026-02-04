@@ -27,15 +27,15 @@ from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 
 # Local application imports
-from data.data_utils import create_data, load_data
-from data.XMLDataset import (
+from data.preprocessing import create_data, load_data
+from data.datasets import (
     QCDataset,
     XMLTestDataset,
     DocDataset,
     BatchSampler,
     MySampler
 )
-from Runner import Runner
+from trainer import Runner, ClusteringConfig
 from dense_clustering import cluster_dense_embs
 
 # Set multiprocessing sharing strategy
@@ -111,7 +111,7 @@ def load_or_create_training_order(
         train_bs = np.memmap(train_bs_path, dtype=np.int32, mode='r+')
         try:
             cluster_mat = sp.load_npz(os.path.join(model_dir, "cluster_mat.npz"))
-        except:
+        except (FileNotFoundError, IOError):
             cluster_mat = None
     else:
         accelerator.print("Creating new training order")
@@ -265,11 +265,16 @@ def main(config: DictConfig) -> None:
     model = globals()[config.model.encoder](config)
     
     # Initialize runner
+    clustering_config = ClusteringConfig(
+        train_order=train_order,
+        train_batch_sizes=train_bs,
+        cluster_matrix=cluster_mat
+    )
     runner = Runner(
         [train_dl, test_dl, label_dl, doc_dl],
         accelerator,
         inv_prop,
-        [train_order, train_bs, cluster_mat],
+        clustering_config,
         config
     )
     

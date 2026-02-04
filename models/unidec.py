@@ -17,11 +17,13 @@ from tqdm import tqdm
 import torch.nn as nn
 import torch.distributed as dist
 from models.anns import FaissMIPSIndex
+from models.losses import ContrastiveLossMixin
 import torch.nn.functional as F
 from sentence_transformers import SentenceTransformer
 from typing import Dict, Optional, Tuple, Union, Any
 
-class UniDEC(nn.Module):
+
+class UniDEC(ContrastiveLossMixin, nn.Module):
     """
     Universal Document Embedding and Classification model.
     
@@ -191,18 +193,20 @@ class UniDEC(nn.Module):
             Tensor of embeddings or tuple of (contrastive embeddings, classification embeddings)
         """
         cnst_embeddings = torch.zeros(
-            (len(dataloader.dataset), self.contrastive_dims)
-        ).float().cuda()
-        
+            (len(dataloader.dataset), self.contrastive_dims),
+            dtype=torch.float32, device=self.device
+        )
+
         if is_doc:
             clf_embeddings = torch.zeros(
-                (len(dataloader.dataset), self.hidden_dims)
-            ).float().cuda()
-            
+                (len(dataloader.dataset), self.hidden_dims),
+                dtype=torch.float32, device=self.device
+            )
+
         self.eval()
         with torch.no_grad():
             for batch in tqdm(dataloader, disable=tqdm_disable):
-                x = {k: v.cuda() for k, v in batch['docs'].items()}
+                x = {k: v.to(self.device) for k, v in batch['docs'].items()}
                 if is_doc:
                     cnst_emb, clf_emb = self.encode(x, True)
                     clf_embeddings[batch["indices"]] = F.normalize(clf_emb.detach())
@@ -219,64 +223,7 @@ class UniDEC(nn.Module):
                 dist.all_reduce(clf_embeddings, op=dist.ReduceOp.SUM)
             return cnst_embeddings, clf_embeddings
         
-        return cnst_embeddings 
-
-    def compute_loss(
-        self,
-        sim: torch.Tensor,
-        target: torch.Tensor,
-        loss_crit: str
-    ) -> torch.Tensor:
-        """
-        Compute loss based on similarity scores and targets.
-        
-        Args:
-            sim: Similarity scores
-            target: Target labels
-            loss_crit: Loss criterion to use
-            
-        Returns:
-            Computed loss value
-            
-        Raises:
-            ValueError: If loss criterion is not implemented
-        """
-        num_pos = target.sum(-1)
-        
-        if loss_crit == 'balanced-supcon':            
-            target_mask_pos = target/num_pos[..., None]
-            denom_mask = torch.where(target_mask_pos == 0., 1., target_mask_pos)
-            
-            denom_val = (torch.exp(sim) * denom_mask).sum(-1)            
-            log_probs = sim - torch.log(denom_val)[..., None]
-
-            soft_logits = (target * log_probs).sum(dim=-1) 
-            loss = - (soft_logits/num_pos).mean()
-
-        elif loss_crit == 'decoupled-supcon':
-            pos_rows, pos_cols = torch.nonzero(target, as_tuple=True)
-            sim_pos = sim[pos_rows, pos_cols]
-            
-            denom_sim = sim.clone()
-            denom_sim[pos_rows, pos_cols] = -100.0
-            log_denom = denom_sim.logsumexp(1)
-            log_denom = torch.logaddexp(log_denom[pos_rows], sim_pos)
-
-            log_prob = sim_pos - log_denom
-            loss = -(log_prob / num_pos[pos_rows]).sum() / sim.shape[0]
-
-        elif loss_crit == 'supcon':
-            exp_sim = F.log_softmax(sim, dim=-1) 
-            soft_logits = (target * exp_sim).sum(dim=-1)             
-            loss = - (soft_logits/num_pos).mean()
-
-        elif loss_crit == 'bce':
-            return self.bce_loss(sim, target)
-        
-        else:
-            raise ValueError(f"{loss_crit} loss not implemented")
-        
-        return loss
+        return cnst_embeddings
 
     def forward(
         self,
